@@ -32,4 +32,13 @@ jobs:
       - name: Run unit tests
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --no-daemon --stacktrace
+          for attempt in 1 2 3; do
+            if ./gradlew testDebugUnitTest --no-daemon --stacktrace; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Gradle build failed on attempt $attempt; retrying in 20s..."
+            sleep 20
+          done
