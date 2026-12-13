@@ -384,6 +384,9 @@ class CanvasApiClient(
         throw CanvasAuthRequiredException("$prefix（HTTP ${response.code}），需要重新认证")
       }
       val body = response.body?.string().orEmpty()
+      if (response.code == 403 && isUnauthenticatedBody(body)) {
+        throw CanvasAuthRequiredException("Canvas 会话未授权（HTTP 403），需要重新认证")
+      }
       if (!response.isSuccessful) {
         throw toHttpException(response.code)
       }
@@ -399,10 +402,23 @@ class CanvasApiClient(
       ?: cookieProvider(baseUrl)?.takeIf { it.isNotBlank() }
       ?: ""
 
+  private fun isUnauthenticatedBody(body: String): Boolean {
+    val lower = body.lowercase()
+    return lower.contains("unauthenticated") ||
+      lower.contains("user authorisation required") ||
+      lower.contains("user authorization required") ||
+      lower.contains("invalid access token")
+  }
+
   private fun isAuthRedirect(response: Response): Boolean {
     if (response.code !in 300..399) return false
     val location = response.header("Location").orEmpty().lowercase()
     return location.contains("/login") ||
+      location.contains("/sso") ||
+      location.contains("/saml") ||
+      location.contains("/oauth") ||
+      location.contains("/oidc") ||
+      location.contains("/cas") ||
       location.contains("iam.tongji.edu.cn") ||
       location.contains("ids.tongji.edu.cn")
   }

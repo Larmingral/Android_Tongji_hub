@@ -9,6 +9,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -431,11 +436,45 @@ class TongjiAcademicApiClient {
       if (trimmed.startsWith("<")) {
         throw AcademicAuthRequiredException("登录态已失效，请重新验证")
       }
+      if (isAuthErrorJson(body)) {
+        throw AcademicAuthRequiredException("教务登录态已失效，需要重新认证")
+      }
       return body
     }
   }
 
   companion object {
     const val BASE_URL = "https://1.tongji.edu.cn"
+    private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val AUTH_ERROR_KEYWORDS =
+      listOf(
+        "未登录",
+        "登录失效",
+        "登录过期",
+        "登录已过期",
+        "会话过期",
+        "会话已过期",
+        "会话失效",
+        "token无效",
+        "token过期",
+        "session expired",
+        "unauthorized",
+      )
+
+    internal fun isAuthErrorJson(body: String): Boolean {
+      val trimmed = body.trimStart()
+      if (!trimmed.startsWith("{")) return false
+      return runCatching {
+        val obj = lenientJson.parseToJsonElement(trimmed) as? JsonObject ?: return@runCatching false
+        val code = (obj["code"] as? JsonPrimitive)?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }
+        if (code == 401 || code == 403 || code == 302) return@runCatching true
+        val msg =
+          listOf("msg", "message")
+            .mapNotNull { (obj[it] as? JsonPrimitive)?.contentOrNull }
+            .joinToString(" ")
+            .lowercase()
+        msg.isNotBlank() && AUTH_ERROR_KEYWORDS.any { msg.contains(it) }
+      }.getOrDefault(false)
+    }
   }
 }

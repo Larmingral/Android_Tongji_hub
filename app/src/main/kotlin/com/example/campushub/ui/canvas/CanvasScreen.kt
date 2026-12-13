@@ -127,7 +127,9 @@ fun CanvasScreen(
       }
     }
 
-    if (uiState.isFileOpening) {
+    if (uiState.isFileOpening ||
+      (uiState.mode == CanvasViewMode.NATIVE_API && uiState.isLoading && uiState.dashboard != null)
+    ) {
       LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
     }
 

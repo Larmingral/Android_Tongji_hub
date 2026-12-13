@@ -106,6 +106,8 @@ class AcademicViewModel(
   private val calendarRepository: CalendarRepository,
 ) : ViewModel() {
 
+  private var lastSuccessAtMs: Long = 0L
+
   private val _uiState =
     MutableStateFlow(
       AcademicUiState(
@@ -127,6 +129,15 @@ class AcademicViewModel(
       }
     }
     refreshDashboard()
+  }
+
+  fun onTabSelected() {
+    val state = _uiState.value
+    if (state.showWebFallback || state.isLoading) return
+    val stale = lastSuccessAtMs > 0L && (System.currentTimeMillis() - lastSuccessAtMs >= AUTO_REFRESH_INTERVAL_MS)
+    if (state.dashboard == null || state.needsWebLogin || state.errorMessage != null || stale) {
+      refreshDashboard()
+    }
   }
 
   fun selectSection(section: AcademicSection) {
@@ -158,7 +169,8 @@ class AcademicViewModel(
 
   fun closeWebFallback() {
     _uiState.update { it.copy(showWebFallback = false, webFallbackNotice = null) }
-    if (_uiState.value.dashboard == null || _uiState.value.needsWebLogin) {
+    val state = _uiState.value
+    if (state.dashboard == null || state.needsWebLogin || state.errorMessage != null) {
       refreshDashboard()
     }
   }
@@ -180,11 +192,13 @@ class AcademicViewModel(
   }
 
   fun refreshDashboard() {
+    if (_uiState.value.isLoading) return
     viewModelScope.launch {
       _uiState.update { it.copy(isLoading = true, errorMessage = null, timetableErrorOverride = null) }
       val outcome = withAutoSsoRetry { apiClient.fetchDashboard() }
       outcome.result
         .onSuccess { data ->
+          lastSuccessAtMs = System.currentTimeMillis()
           _uiState.update {
             it.copy(
               isLoading = false,
@@ -512,19 +526,25 @@ class AcademicViewModel(
     if (first.isSuccess || first.exceptionOrNull() !is AcademicAuthRequiredException) {
       return AutoRetryOutcome(first)
     }
-    val creds = credentialStore.loadCredentials() ?: return AutoRetryOutcome(first)
+    val creds = credentialStore.loadCredentials()
+    if (creds == null && !TongjiSsoAutoLoginRunner.hasSsoSessionCookie()) {
+      return AutoRetryOutcome(first)
+    }
 
     _uiState.update { it.copy(isAutoLoggingIn = true, errorMessage = null) }
     val refreshResult =
-      TongjiSsoAutoLoginRunner.refreshSession(
-        context = credentialStore.appContext,
-        entryUrl = AcademicUiState.DEFAULT_URL,
-        expectedHost = "1.tongji.edu.cn",
-        credentials = creds,
-      ) {
-        apiClient.hasValidSession()
+      try {
+        TongjiSsoAutoLoginRunner.refreshSession(
+          context = credentialStore.appContext,
+          entryUrl = AcademicUiState.DEFAULT_URL,
+          expectedHost = "1.tongji.edu.cn",
+          credentials = creds,
+        ) {
+          apiClient.hasValidSession()
+        }
+      } finally {
+        _uiState.update { it.copy(isAutoLoggingIn = false) }
       }
-    _uiState.update { it.copy(isAutoLoggingIn = false) }
 
     return when (refreshResult) {
       is SsoRefreshResult.Success -> AutoRetryOutcome(action())
@@ -534,6 +554,10 @@ class AcademicViewModel(
           requiresInteractiveFallback = refreshResult.requiresInteractiveLogin,
         )
     }
+  }
+
+  private companion object {
+    const val AUTO_REFRESH_INTERVAL_MS = 25 * 60_000L
   }
 
   class Factory(

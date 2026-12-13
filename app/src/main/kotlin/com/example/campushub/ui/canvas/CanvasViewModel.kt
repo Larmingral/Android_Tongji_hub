@@ -88,6 +88,7 @@ class CanvasViewModel(
 
   private val initialUrl = configStore.baseUrl
   private val initialCredSummary = credentialStore.statusFlow.value
+  private var lastSuccessAtMs: Long = 0L
 
   private val _uiState =
     MutableStateFlow(
@@ -113,9 +114,21 @@ class CanvasViewModel(
       }
     }
     viewModelScope.launch {
-      if (initialCredSummary.hasCredentials || apiClient.hasValidCookieSession(initialUrl)) {
+      if (initialCredSummary.hasCredentials ||
+        TongjiSsoAutoLoginRunner.hasSsoSessionCookie() ||
+        apiClient.hasValidCookieSession(initialUrl)
+      ) {
         connectAndFetch()
       }
+    }
+  }
+
+  fun onTabSelected() {
+    val state = _uiState.value
+    if (state.mode != CanvasViewMode.NATIVE_API || state.isLoading) return
+    val stale = lastSuccessAtMs > 0L && (System.currentTimeMillis() - lastSuccessAtMs >= AUTO_REFRESH_INTERVAL_MS)
+    if (state.dashboard == null || state.errorMessage != null || stale) {
+      connectAndFetch()
     }
   }
 
@@ -150,10 +163,12 @@ class CanvasViewModel(
   fun onWebLoginLanded(url: String) {
     val baseHost = runCatching { URI(_uiState.value.baseUrl).host.orEmpty() }.getOrDefault("")
     val urlHost = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
+    val state = _uiState.value
     if (baseHost.isNotEmpty() &&
       urlHost.equals(baseHost, ignoreCase = true) &&
       !url.contains("/login", ignoreCase = true) &&
-      _uiState.value.dashboard == null
+      !state.isLoading &&
+      (state.dashboard == null || state.errorMessage != null)
     ) {
       connectAndFetch()
     }
@@ -162,6 +177,10 @@ class CanvasViewModel(
   fun switchMode(mode: CanvasViewMode) {
     configStore.preferredMode = mode
     _uiState.update { it.copy(mode = mode, statusMessage = null) }
+    val state = _uiState.value
+    if (mode == CanvasViewMode.NATIVE_API && !state.isLoading && (state.dashboard == null || state.errorMessage != null)) {
+      connectAndFetch()
+    }
   }
 
   fun toggleCompletedTasksExpanded() {
@@ -169,6 +188,7 @@ class CanvasViewModel(
   }
 
   fun connectAndFetch() {
+    if (_uiState.value.isLoading) return
     val cleanUrl = CanvasConfigStore.normalizeBaseUrl(_uiState.value.baseUrl)
     configStore.baseUrl = cleanUrl
 
@@ -185,6 +205,7 @@ class CanvasViewModel(
         apiClient.fetchDashboard(cleanUrl, token = "")
       }
         .onSuccess { data ->
+          lastSuccessAtMs = System.currentTimeMillis()
           _uiState.update {
             it.copy(
               isLoading = false,
@@ -495,7 +516,10 @@ class CanvasViewModel(
     if (first.isSuccess || first.exceptionOrNull() !is CanvasAuthRequiredException) {
       return first
     }
-    val creds = credentialStore.loadCredentials() ?: return first
+    val creds = credentialStore.loadCredentials()
+    if (creds == null && !TongjiSsoAutoLoginRunner.hasSsoSessionCookie()) {
+      return first
+    }
     val cleanBase = CanvasConfigStore.normalizeBaseUrl(baseUrl)
     val expectedHost = runCatching { URI(cleanBase).host.orEmpty() }.getOrDefault("").ifBlank { "canvas.tongji.edu.cn" }
 
@@ -506,20 +530,27 @@ class CanvasViewModel(
       )
     }
     val refreshResult =
-      TongjiSsoAutoLoginRunner.refreshSession(
-        context = credentialStore.appContext,
-        entryUrl = "$cleanBase/login",
-        expectedHost = expectedHost,
-        credentials = creds,
-      ) {
-        apiClient.hasValidCookieSession(cleanBase)
+      try {
+        TongjiSsoAutoLoginRunner.refreshSession(
+          context = credentialStore.appContext,
+          entryUrl = cleanBase,
+          expectedHost = expectedHost,
+          credentials = creds,
+        ) {
+          apiClient.hasValidCookieSession(cleanBase)
+        }
+      } finally {
+        _uiState.update { it.copy(isAutoLoggingIn = false) }
       }
-    _uiState.update { it.copy(isAutoLoggingIn = false) }
 
     return when (refreshResult) {
       is SsoRefreshResult.Success -> action()
       is SsoRefreshResult.Failed -> Result.failure(CanvasAuthRequiredException(refreshResult.reason))
     }
+  }
+
+  private companion object {
+    const val AUTO_REFRESH_INTERVAL_MS = 25 * 60_000L
   }
 
   class Factory(

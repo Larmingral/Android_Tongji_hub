@@ -2,6 +2,7 @@ package com.example.campushub
 
 import com.example.campushub.data.canvas.CanvasApiClient
 import com.example.campushub.data.canvas.CanvasAuthRequiredException
+import com.example.campushub.data.canvas.CanvasHttpException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
@@ -121,6 +122,59 @@ class CanvasAuthFallbackTest {
     val result = apiClient.fetchDashboard("https://canvas.example.edu", "expired_token")
     assertTrue(result.isFailure)
     assertTrue(result.exceptionOrNull() is CanvasAuthRequiredException)
+  }
+
+  @Test
+  fun fetchDashboard_throwsCanvasAuthRequiredOnSamlRedirect() = runTest {
+    val interceptor = Interceptor { chain ->
+      val req = chain.request()
+      Response.Builder()
+        .request(req)
+        .protocol(Protocol.HTTP_1_1)
+        .code(302)
+        .message("Found")
+        .header("Location", "https://canvas.example.edu/saml/login?redirect=true")
+        .body("".toResponseBody(jsonType))
+        .build()
+    }
+
+    val apiClient =
+      CanvasApiClient(
+        baseClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+        cookieProvider = { "canvas_session=expired_cookie" },
+      )
+
+    val result = apiClient.fetchDashboard("https://canvas.example.edu", "")
+    assertTrue(result.isFailure)
+    assertTrue(result.exceptionOrNull() is CanvasAuthRequiredException)
+  }
+
+  @Test
+  fun fetchDashboard_distinguishesUnauthenticated403FromNormal403() = runTest {
+    val unauthInterceptor = Interceptor { chain ->
+      jsonResponse(chain.request(), 403, """{"status":"unauthenticated"}""")
+    }
+    val unauthClient =
+      CanvasApiClient(
+        baseClient = OkHttpClient.Builder().addInterceptor(unauthInterceptor).build(),
+        cookieProvider = { "canvas_session=expired_cookie" },
+      )
+    val unauthResult = unauthClient.fetchDashboard("https://canvas.example.edu", "")
+    assertTrue(unauthResult.isFailure)
+    assertTrue(unauthResult.exceptionOrNull() is CanvasAuthRequiredException)
+
+    val forbiddenInterceptor = Interceptor { chain ->
+      jsonResponse(chain.request(), 403, """{"errors":[{"message":"not allowed"}]}""")
+    }
+    val forbiddenClient =
+      CanvasApiClient(
+        baseClient = OkHttpClient.Builder().addInterceptor(forbiddenInterceptor).build(),
+        cookieProvider = { "canvas_session=valid_cookie" },
+      )
+    val forbiddenResult = forbiddenClient.fetchDashboard("https://canvas.example.edu", "")
+    assertTrue(forbiddenResult.isFailure)
+    val err = forbiddenResult.exceptionOrNull()
+    assertTrue(err is CanvasHttpException && err.statusCode == 403)
   }
 
   private fun jsonResponse(request: okhttp3.Request, code: Int, body: String): Response =

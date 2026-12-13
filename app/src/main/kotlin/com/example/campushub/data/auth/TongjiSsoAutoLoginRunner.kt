@@ -2,11 +2,14 @@ package com.example.campushub.data.auth
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +48,13 @@ object TongjiSsoAutoLoginRunner {
     return lower.contains("iam.tongji.edu.cn") || lower.contains("ids.tongji.edu.cn")
   }
 
+  fun hasSsoSessionCookie(): Boolean =
+    runCatching {
+      val cm = CookieManager.getInstance()
+      !cm.getCookie("https://iam.tongji.edu.cn").isNullOrBlank() ||
+        !cm.getCookie("https://ids.tongji.edu.cn").isNullOrBlank()
+    }.getOrDefault(false)
+
   fun buildAutofillJs(
     username: String,
     password: String,
@@ -65,12 +75,22 @@ object TongjiSsoAutoLoginRunner {
 
         function isVisible(el) {
           if (!el) return false;
-          var style = window.getComputedStyle(el);
-          if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+          if (el.tagName && el.tagName.toLowerCase() === 'input' && (el.type || '').toLowerCase() === 'hidden') {
             return false;
           }
-          var rect = el.getBoundingClientRect();
-          return rect.width > 0 && rect.height > 0;
+          for (var cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+            var style = window.getComputedStyle(cur);
+            if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+              return false;
+            }
+          }
+          if (window.innerWidth > 0 && window.innerHeight > 0) {
+            var rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) {
+              return false;
+            }
+          }
+          return true;
         }
 
         function setInputValue(el, value) {
@@ -160,19 +180,61 @@ object TongjiSsoAutoLoginRunner {
     """.trimIndent()
   }
 
+  private fun buildDetectLoginFormJs(): String =
+    """
+      (function() {
+        var inputs = Array.prototype.slice.call(document.querySelectorAll('input'));
+        var exactPass = document.getElementById('j_password');
+        var hasPass = !!exactPass || inputs.some(function(el) {
+          return (el.type || '').toLowerCase() === 'password';
+        });
+        return hasPass ? 'HAS_FORM' : 'NO_FORM';
+      })();
+    """.trimIndent()
+
+  private fun buildClickSsoLinkJs(): String =
+    """
+      (function() {
+        if (window.__campusSsoLinkClicked) {
+          return 'ALREADY_CLICKED';
+        }
+        var candidates = Array.prototype.slice.call(
+          document.querySelectorAll('a, button, input[type="button"], input[type="submit"], [role="button"]')
+        );
+        var match = candidates.find(function(el) {
+          var href = (el.getAttribute && (el.getAttribute('href') || '') || el.href || '').toLowerCase();
+          var text = (el.innerText || el.value || '').trim();
+          return href.indexOf('iam.tongji.edu.cn') >= 0 ||
+            href.indexOf('ids.tongji.edu.cn') >= 0 ||
+            href.indexOf('/saml') >= 0 ||
+            href.indexOf('/openid') >= 0 ||
+            href.indexOf('/oauth') >= 0 ||
+            href.indexOf('/cas') >= 0 ||
+            /统一身份认证|统一认证|同济/.test(text);
+        });
+        if (!match) {
+          return 'NOT_FOUND';
+        }
+        window.__campusSsoLinkClicked = true;
+        match.click();
+        return 'CLICKED';
+      })();
+    """.trimIndent()
+
   @SuppressLint("SetJavaScriptEnabled")
   suspend fun refreshSession(
     context: Context,
     entryUrl: String,
     expectedHost: String,
-    credentials: TongjiCredentials,
-    timeoutMs: Long = 20_000L,
+    credentials: TongjiCredentials?,
+    timeoutMs: Long = 25_000L,
     verifyAuthenticated: suspend () -> Boolean,
   ): SsoRefreshResult =
     refreshMutex.withLock {
       val appContext = context.applicationContext
       val deferred = CompletableDeferred<SsoRefreshResult>()
       var webView: WebView? = null
+      val visitedSso = AtomicBoolean(false)
       val runnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
       try {
@@ -185,8 +247,16 @@ object TongjiSsoAutoLoginRunner {
               cm.setAcceptThirdPartyCookies(this, true)
               settings.javaScriptEnabled = true
               settings.domStorageEnabled = true
+              settings.useWideViewPort = true
+              settings.loadWithOverviewMode = true
+              settings.javaScriptCanOpenWindowsAutomatically = false
               settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             }
+          wv.measure(
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+          )
+          wv.layout(0, 0, 1080, 1920)
           webView = wv
 
           var submittedOnce = false
@@ -195,6 +265,12 @@ object TongjiSsoAutoLoginRunner {
 
           wv.webViewClient =
             object : WebViewClient() {
+              override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (isSsoHost(url)) {
+                  visitedSso.set(true)
+                }
+              }
+
               override fun onPageFinished(view: WebView?, url: String?) {
                 if (deferred.isCompleted || view == null || url.isNullOrBlank()) return
                 CookieManager.getInstance().flush()
@@ -204,12 +280,24 @@ object TongjiSsoAutoLoginRunner {
                   verifyJob?.cancel()
                   verifyJob =
                     runnerScope.launch {
-                      val maxChecks = if (submittedOnce || url.contains("code=") || url.contains("ticket=")) 5 else 2
-                      repeat(maxChecks) { attempt ->
-                        delay(if (attempt == 0) 350L else 600L)
+                      if (url.lowercase().contains("/login")) {
+                        delay(1000L)
+                        if (deferred.isCompleted) return@launch
+                        val cur = view.url.orEmpty()
+                        val curHost = runCatching { URI(cur).host.orEmpty() }.getOrDefault("")
+                        if (curHost.equals(expectedHost, ignoreCase = true) && cur.lowercase().contains("/login")) {
+                          if (evaluateString(view, buildClickSsoLinkJs()) == "CLICKED") {
+                            return@launch
+                          }
+                        }
+                      }
+
+                      repeat(14) { attempt ->
+                        delay(if (attempt == 0) 350L else 500L)
                         if (deferred.isCompleted) return@launch
                         val currentUrl = view.url.orEmpty()
                         if (isSsoHost(currentUrl)) return@launch
+                        CookieManager.getInstance().flush()
                         val authed = withContext(Dispatchers.IO) { verifyAuthenticated() }
                         if (authed) {
                           CookieManager.getInstance().flush()
@@ -219,11 +307,11 @@ object TongjiSsoAutoLoginRunner {
                       }
                       if (submittedOnce && !deferred.isCompleted) {
                         val currentUrl = view.url.orEmpty()
-                        if (!isSsoHost(currentUrl)) {
+                        if (!isSsoHost(currentUrl) && !currentUrl.lowercase().contains("/login")) {
                           deferred.complete(
                             SsoRefreshResult.Failed(
-                              reason = "统一认证已返回但目标站点会话未生效，请点开网页确认",
-                              requiresInteractiveLogin = true,
+                              reason = "统一认证已返回但目标站点会话尚未生效，请重试或点开网页确认",
+                              requiresInteractiveLogin = false,
                             )
                           )
                         }
@@ -233,12 +321,28 @@ object TongjiSsoAutoLoginRunner {
                 }
 
                 if (isSsoHost(url)) {
+                  visitedSso.set(true)
                   verifyJob?.cancel()
                   autofillJob?.cancel()
                   autofillJob =
                     runnerScope.launch {
+                      if (credentials == null) {
+                        delay(2000L)
+                        if (deferred.isCompleted) return@launch
+                        val currentUrl = view.url.orEmpty()
+                        if (isSsoHost(currentUrl) && evaluateString(view, buildDetectLoginFormJs()) == "HAS_FORM") {
+                          deferred.complete(
+                            SsoRefreshResult.Failed(
+                              reason = "登录态已过期，请保存同济统一认证账密开启自动续期，或点开网页登录一次",
+                              requiresInteractiveLogin = true,
+                            )
+                          )
+                        }
+                        return@launch
+                      }
+
                       if (submittedOnce) {
-                        delay(3000L)
+                        delay(3500L)
                         if (!deferred.isCompleted && isSsoHost(view.url)) {
                           deferred.complete(
                             SsoRefreshResult.Failed(
@@ -256,7 +360,7 @@ object TongjiSsoAutoLoginRunner {
                           password = credentials.password,
                           autoSubmit = true,
                         )
-                      repeat(8) {
+                      repeat(10) {
                         delay(350L)
                         if (deferred.isCompleted) return@launch
                         when (evaluateString(view, js)) {
@@ -285,13 +389,18 @@ object TongjiSsoAutoLoginRunner {
 
         withTimeoutOrNull(timeoutMs) { deferred.await() }
           ?: SsoRefreshResult.Failed(
-            reason = "后台自动重登超时，请切换网页端完成一次登录",
-            requiresInteractiveLogin = true,
+            reason =
+              if (visitedSso.get() && credentials == null) {
+                "登录态已过期，请保存同济统一认证账密或切换网页端登录一次"
+              } else {
+                "后台自动续期超时，请点重试或切换网页端确认"
+              },
+            requiresInteractiveLogin = visitedSso.get() && credentials == null,
           )
       } catch (e: Exception) {
         SsoRefreshResult.Failed(
-          reason = "后台自动重登失败：${e.message ?: "未知异常"}",
-          requiresInteractiveLogin = true,
+          reason = "后台自动续期失败：${e.message ?: "未知异常"}",
+          requiresInteractiveLogin = false,
         )
       } finally {
         withContext(NonCancellable + Dispatchers.Main.immediate) {

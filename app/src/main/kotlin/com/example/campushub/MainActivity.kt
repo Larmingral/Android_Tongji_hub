@@ -17,6 +17,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -105,6 +106,14 @@ private fun CampusHubApp(
     viewModel(factory = MailViewModel.Factory(mailConfigStore, imapMailClient, calendarRepository))
   val academicViewModel: AcademicViewModel =
     viewModel(factory = AcademicViewModel.Factory(academicApiClient, tongjiCredentialStore, calendarRepository))
+
+  LaunchedEffect(currentTab) {
+    when (currentTab) {
+      HubTab.CANVAS -> canvasViewModel.onTabSelected()
+      HubTab.ACADEMIC -> academicViewModel.onTabSelected()
+      else -> Unit
+    }
+  }
 
   Scaffold(
     modifier = Modifier.fillMaxSize(),
