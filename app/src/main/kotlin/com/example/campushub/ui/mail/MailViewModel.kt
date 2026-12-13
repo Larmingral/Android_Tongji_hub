@@ -1,7 +1,6 @@
 package com.example.campushub.ui.mail
 
 import android.content.Context
-import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -10,14 +9,21 @@ import com.example.campushub.data.local.CalendarRepository
 import com.example.campushub.data.local.EventCategory
 import com.example.campushub.data.local.EventSource
 import com.example.campushub.data.mail.ImapMailClient
+import com.example.campushub.data.mail.MailAccount
 import com.example.campushub.data.mail.MailAttachment
-import com.example.campushub.data.mail.MailConfig
 import com.example.campushub.data.mail.MailConfigStore
 import com.example.campushub.data.mail.MailDetail
+import com.example.campushub.data.mail.MailFolderInfo
 import com.example.campushub.data.mail.MailHeader
+import com.example.campushub.data.mail.MailProviderPreset
 import com.example.campushub.ui.common.ImagePreviewPayload
 import com.example.campushub.util.FileOpener
 import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,22 +31,34 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class MailUiState(
-  val emailInput: String,
-  val passwordInput: String,
-  val imapHostInput: String,
-  val imapPortInput: String,
-  val isConfigExpanded: Boolean,
+  val accounts: List<MailAccount> = emptyList(),
+  val selectedScope: String = MailConfigStore.SCOPE_ALL,
+  val selectedFolderFilter: String? = null,
   val isLoadingList: Boolean = false,
   val isLoadingDetail: Boolean = false,
   val isOpeningAttachment: Boolean = false,
+  val isSavingAccount: Boolean = false,
+  val isLoadingFolders: Boolean = false,
   val messages: List<MailHeader> = emptyList(),
   val selectedDetail: MailDetail? = null,
   val errorMessage: String? = null,
+  val accountEditorError: String? = null,
   val statusMessage: String? = null,
   val previewImage: ImagePreviewPayload? = null,
+  val showAccountsDialog: Boolean = false,
+  val showAccountEditor: Boolean = false,
+  val editingAccount: MailAccount? = null,
+  val accountEditorPresetKey: String? = null,
+  val folderPickerAccountId: String? = null,
 ) {
   val isShowingDetail: Boolean
     get() = selectedDetail != null || isLoadingDetail
+
+  val activeSingleAccount: MailAccount?
+    get() = accounts.firstOrNull { it.id == selectedScope }
+
+  val folderPickerAccount: MailAccount?
+    get() = accounts.firstOrNull { it.id == folderPickerAccountId }
 }
 
 class MailViewModel(
@@ -49,100 +67,388 @@ class MailViewModel(
   private val calendarRepository: CalendarRepository,
 ) : ViewModel() {
 
-  private val initialConfig = configStore.load()
+  private val initialAccounts = configStore.loadAccounts()
+  private val initialScope =
+    MailConfigStore.resolveInitialScope(initialAccounts, configStore.loadLastScope())
 
   private val _uiState =
     MutableStateFlow(
       MailUiState(
-        emailInput = initialConfig.email,
-        passwordInput = initialConfig.appPassword,
-        imapHostInput = initialConfig.imapHost,
-        imapPortInput = initialConfig.imapPort.toString(),
-        isConfigExpanded = initialConfig.email.isBlank() || initialConfig.appPassword.isBlank(),
+        accounts = initialAccounts,
+        selectedScope = initialScope,
       )
     )
   val uiState: StateFlow<MailUiState> = _uiState.asStateFlow()
 
+  private var refreshJob: Job? = null
+
   init {
-    if (initialConfig.email.isNotBlank() && initialConfig.appPassword.isNotBlank()) {
-      connectAndRefresh()
+    if (initialAccounts.isNotEmpty()) {
+      configStore.saveLastScope(initialScope)
+      refreshCurrentView()
     }
   }
 
-  fun updateEmail(value: String) {
-    _uiState.update { it.copy(emailInput = value, errorMessage = null) }
-  }
-
-  fun updatePassword(value: String) {
-    _uiState.update { it.copy(passwordInput = value, errorMessage = null) }
-  }
-
-  fun updateHost(value: String) {
-    _uiState.update { it.copy(imapHostInput = value, errorMessage = null) }
-  }
-
-  fun updatePort(value: String) {
-    _uiState.update { it.copy(imapPortInput = value.filter(Char::isDigit), errorMessage = null) }
-  }
-
-  fun toggleConfigExpanded() {
-    _uiState.update { it.copy(isConfigExpanded = !it.isConfigExpanded) }
-  }
-
-  fun connectAndRefresh() {
-    val current = _uiState.value
-    val port = current.imapPortInput.toIntOrNull() ?: MailConfig.DEFAULT_IMAP_PORT
-    val config =
-      MailConfig(
-        email = current.emailInput.trim(),
-        appPassword = current.passwordInput.trim(),
-        imapHost = current.imapHostInput.trim().ifEmpty { MailConfig.DEFAULT_IMAP_HOST },
-        imapPort = port,
+  fun selectScope(scope: String) {
+    val state = _uiState.value
+    val resolved = MailConfigStore.resolveInitialScope(state.accounts, scope)
+    if (state.selectedScope == resolved && state.selectedFolderFilter == null) return
+    configStore.saveLastScope(resolved)
+    _uiState.update {
+      it.copy(
+        selectedScope = resolved,
+        selectedFolderFilter = null,
+        errorMessage = null,
       )
-    configStore.save(config)
+    }
+    refreshCurrentView()
+  }
 
-    viewModelScope.launch {
-      _uiState.update {
-        it.copy(
-          emailInput = config.email,
-          imapHostInput = config.imapHost,
-          imapPortInput = config.imapPort.toString(),
-          isLoadingList = true,
-          errorMessage = null,
-          statusMessage = null,
-        )
-      }
-      mailClient
-        .fetchRecentMessages(config)
-        .onSuccess { list ->
-          _uiState.update {
-            it.copy(
-              isLoadingList = false,
-              messages = list,
-              isConfigExpanded = false,
-              errorMessage = null,
+  fun selectFolderFilter(folderFullName: String?) {
+    if (_uiState.value.selectedScope == MailConfigStore.SCOPE_ALL) return
+    _uiState.update {
+      it.copy(selectedFolderFilter = folderFullName, errorMessage = null)
+    }
+    refreshCurrentView()
+  }
+
+  fun refreshCurrentView() {
+    val state = _uiState.value
+    if (state.accounts.isEmpty()) {
+      _uiState.update { it.copy(messages = emptyList(), isLoadingList = false) }
+      return
+    }
+
+    refreshJob?.cancel()
+    refreshJob =
+      viewModelScope.launch {
+        _uiState.update { it.copy(isLoadingList = true, errorMessage = null) }
+        val scope = _uiState.value.selectedScope
+        val currentAccounts = _uiState.value.accounts
+
+        if (scope == MailConfigStore.SCOPE_ALL) {
+          val results =
+            coroutineScope {
+              currentAccounts
+                .map { account ->
+                  async {
+                    val folders = account.enabledFolders.ifEmpty { listOf("INBOX") }
+                    account to
+                      mailClient.fetchAccountMessages(
+                        account = account,
+                        folderFullNames = folders,
+                        perFolderLimit = 20,
+                        alsoListFolders = account.knownFolders.isEmpty(),
+                      )
+                  }
+                }
+                .awaitAll()
+            }
+
+          val mergedHeaders = mutableListOf<MailHeader>()
+          val failures = mutableListOf<String>()
+          val discoveredFoldersByAccount = HashMap<String, List<MailFolderInfo>>()
+
+          for ((account, res) in results) {
+            res.fold(
+              onSuccess = { fetched ->
+                mergedHeaders.addAll(fetched.headers)
+                if (!fetched.folders.isNullOrEmpty()) {
+                  discoveredFoldersByAccount[account.id] = fetched.folders
+                }
+              },
+              onFailure = { err ->
+                failures.add("${account.displayName}（${err.message ?: "连接失败"}）")
+              },
             )
           }
+
+          val updatedAccounts = persistDiscoveredFolders(discoveredFoldersByAccount)
+          val sorted = mergedHeaders.sortedByDescending { it.sentEpochMillis }
+          _uiState.update {
+            it.copy(
+              accounts = updatedAccounts,
+              isLoadingList = false,
+              messages = sorted,
+              errorMessage =
+                if (failures.isNotEmpty() && sorted.isEmpty()) failures.joinToString("\n")
+                else if (failures.isNotEmpty()) "部分邮箱同步失败：${failures.joinToString("；")}"
+                else null,
+            )
+          }
+        } else {
+          val account = currentAccounts.firstOrNull { it.id == scope }
+          if (account == null) {
+            selectScope(MailConfigStore.SCOPE_ALL)
+            return@launch
+          }
+
+          val folderFilter = _uiState.value.selectedFolderFilter
+          val targetFolders =
+            if (!folderFilter.isNullOrBlank()) listOf(folderFilter)
+            else account.enabledFolders.ifEmpty { listOf("INBOX") }
+          val limit = if (!folderFilter.isNullOrBlank() || targetFolders.size == 1) 30 else 20
+
+          mailClient
+            .fetchAccountMessages(
+              account = account,
+              folderFullNames = targetFolders,
+              perFolderLimit = limit,
+              alsoListFolders = account.knownFolders.isEmpty(),
+            )
+            .fold(
+              onSuccess = { fetched ->
+                val updatedAccounts =
+                  if (!fetched.folders.isNullOrEmpty()) {
+                    persistDiscoveredFolders(mapOf(account.id to fetched.folders))
+                  } else {
+                    _uiState.value.accounts
+                  }
+                _uiState.update {
+                  it.copy(
+                    accounts = updatedAccounts,
+                    isLoadingList = false,
+                    messages = fetched.headers,
+                    errorMessage = null,
+                  )
+                }
+              },
+              onFailure = { err ->
+                _uiState.update {
+                  it.copy(
+                    isLoadingList = false,
+                    errorMessage = err.message ?: "连接「${account.displayName}」失败",
+                  )
+                }
+              },
+            )
+        }
+      }
+  }
+
+  private fun persistDiscoveredFolders(byId: Map<String, List<MailFolderInfo>>): List<MailAccount> {
+    if (byId.isEmpty()) return _uiState.value.accounts
+    val current = configStore.loadAccounts()
+    val updated =
+      current.map { acc ->
+        val folders = byId[acc.id]
+        if (folders != null) acc.copy(knownFolders = folders) else acc
+      }
+    configStore.saveAccounts(updated)
+    return updated
+  }
+
+  fun openAccountsDialog() {
+    _uiState.update { it.copy(showAccountsDialog = true) }
+  }
+
+  fun dismissAccountsDialog() {
+    _uiState.update { it.copy(showAccountsDialog = false) }
+  }
+
+  fun openAddAccountEditor(presetKey: String? = null) {
+    _uiState.update {
+      it.copy(
+        showAccountEditor = true,
+        editingAccount = null,
+        accountEditorPresetKey = presetKey,
+        accountEditorError = null,
+      )
+    }
+  }
+
+  fun openEditAccountEditor(account: MailAccount) {
+    _uiState.update {
+      it.copy(
+        showAccountEditor = true,
+        editingAccount = account,
+        accountEditorPresetKey = null,
+        accountEditorError = null,
+      )
+    }
+  }
+
+  fun dismissAccountEditor() {
+    _uiState.update {
+      it.copy(
+        showAccountEditor = false,
+        editingAccount = null,
+        accountEditorPresetKey = null,
+        accountEditorError = null,
+        isSavingAccount = false,
+      )
+    }
+  }
+
+  fun saveAccount(
+    editingId: String?,
+    displayNameInput: String,
+    emailInput: String,
+    passwordInput: String,
+    hostInput: String,
+    portInput: Int,
+    colorIndex: Int,
+  ) {
+    val email = emailInput.trim()
+    val password = passwordInput.trim()
+    if (email.isEmpty() || password.isEmpty()) {
+      _uiState.update { it.copy(accountEditorError = "请填写完整邮箱地址与授权码/专用密码") }
+      return
+    }
+    val preset = MailProviderPreset.detectByEmail(email)
+    val host = hostInput.trim().ifEmpty { preset.imapHost }
+    if (host.isEmpty()) {
+      _uiState.update { it.copy(accountEditorError = "请填写 IMAP 服务器地址") }
+      return
+    }
+    if (preset.unsupportedBasicAuthHint != null && host.contains("office365", ignoreCase = true)) {
+      _uiState.update { it.copy(accountEditorError = preset.unsupportedBasicAuthHint) }
+      return
+    }
+
+    val existing = editingId?.let { id -> _uiState.value.accounts.firstOrNull { it.id == id } }
+    val displayName =
+      displayNameInput.trim().ifEmpty {
+        preset.label.takeIf { preset.key != "custom" } ?: email.substringBefore('@')
+      }
+    val candidate =
+      MailAccount(
+        id = existing?.id ?: UUID.randomUUID().toString(),
+        displayName = displayName,
+        email = email,
+        appPassword = password,
+        imapHost = host,
+        imapPort = portInput.coerceIn(1, 65535),
+        colorIndex = colorIndex,
+        enabledFolders = existing?.enabledFolders?.ifEmpty { listOf("INBOX") } ?: listOf("INBOX"),
+        knownFolders = existing?.knownFolders ?: emptyList(),
+      )
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(isSavingAccount = true, accountEditorError = null) }
+      mailClient
+        .listFolders(candidate)
+        .fold(
+          onSuccess = { folders ->
+            val validEnabled =
+              candidate.enabledFolders.filter { name ->
+                folders.any { it.fullName.equals(name, ignoreCase = true) }
+              }.ifEmpty {
+                listOf(folders.firstOrNull { it.isInbox }?.fullName ?: folders.first().fullName)
+              }
+            val savedAccount = candidate.copy(knownFolders = folders, enabledFolders = validEnabled)
+            val updatedAccounts = configStore.upsertAccount(savedAccount)
+            val nextScope =
+              if (existing == null) savedAccount.id
+              else MailConfigStore.resolveInitialScope(updatedAccounts, _uiState.value.selectedScope)
+            configStore.saveLastScope(nextScope)
+
+            val customCount = folders.count { !it.isInbox && !it.isSystemTrashOrSent }
+            val hint =
+              if (existing == null && customCount > 0) {
+                "已添加「$displayName」，检测到 $customCount 个自定义文件夹，可在设置 → 文件夹中勾选汇总"
+              } else {
+                "已保存「$displayName」"
+              }
+
+            _uiState.update {
+              it.copy(
+                accounts = updatedAccounts,
+                selectedScope = nextScope,
+                selectedFolderFilter = null,
+                isSavingAccount = false,
+                showAccountEditor = false,
+                showAccountsDialog = false,
+                editingAccount = null,
+                accountEditorPresetKey = null,
+                statusMessage = hint,
+              )
+            }
+            refreshCurrentView()
+          },
+          onFailure = { err ->
+            _uiState.update {
+              it.copy(
+                isSavingAccount = false,
+                accountEditorError = err.message ?: "连接邮箱失败，请检查账号或授权码",
+              )
+            }
+          },
+        )
+    }
+  }
+
+  fun deleteAccount(accountId: String) {
+    val updated = configStore.deleteAccount(accountId)
+    val nextScope = MailConfigStore.resolveInitialScope(updated, _uiState.value.selectedScope)
+    configStore.saveLastScope(nextScope)
+    _uiState.update {
+      it.copy(
+        accounts = updated,
+        selectedScope = nextScope,
+        selectedFolderFilter = null,
+        folderPickerAccountId = if (it.folderPickerAccountId == accountId) null else it.folderPickerAccountId,
+      )
+    }
+    refreshCurrentView()
+  }
+
+  fun openFolderPicker(accountId: String) {
+    val account = _uiState.value.accounts.firstOrNull { it.id == accountId } ?: return
+    _uiState.update { it.copy(folderPickerAccountId = accountId) }
+    refreshFoldersForAccount(account)
+  }
+
+  fun dismissFolderPicker() {
+    _uiState.update { it.copy(folderPickerAccountId = null, isLoadingFolders = false) }
+  }
+
+  fun refreshFoldersForAccount(account: MailAccount) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(isLoadingFolders = true) }
+      mailClient
+        .listFolders(account)
+        .onSuccess { folders ->
+          val updatedAccounts = persistDiscoveredFolders(mapOf(account.id to folders))
+          _uiState.update { it.copy(accounts = updatedAccounts, isLoadingFolders = false) }
         }
         .onFailure { err ->
           _uiState.update {
             it.copy(
-              isLoadingList = false,
-              isConfigExpanded = true,
-              errorMessage = err.message ?: "连接同济邮箱失败",
+              isLoadingFolders = false,
+              statusMessage = "刷新文件夹失败：${err.message ?: "网络异常"}",
             )
           }
         }
     }
   }
 
+  fun saveEnabledFolders(accountId: String, enabledFolders: List<String>) {
+    val account = _uiState.value.accounts.firstOrNull { it.id == accountId } ?: return
+    val sanitized = enabledFolders.distinct().ifEmpty { listOf("INBOX") }
+    val updatedAccount = account.copy(enabledFolders = sanitized)
+    val updatedAccounts = configStore.upsertAccount(updatedAccount)
+    _uiState.update {
+      it.copy(
+        accounts = updatedAccounts,
+        folderPickerAccountId = null,
+        selectedFolderFilter = null,
+        statusMessage = "已设置「${account.displayName}」汇总 ${sanitized.size} 个文件夹",
+      )
+    }
+    val scope = _uiState.value.selectedScope
+    if (scope == MailConfigStore.SCOPE_ALL || scope == accountId) {
+      refreshCurrentView()
+    }
+  }
+
   fun openMessage(context: Context, header: MailHeader) {
-    val config = currentConfig()
+    val account = _uiState.value.accounts.firstOrNull { it.id == header.accountId } ?: return
     val inlineDir = File(FileOpener.downloadsDir(context), "mail_inline")
     viewModelScope.launch {
       _uiState.update { it.copy(isLoadingDetail = true, errorMessage = null, statusMessage = null) }
       mailClient
-        .fetchMessageDetail(config, header.uid, inlineDir)
+        .fetchMessageDetail(account, header.folderFullName, header.uid, inlineDir)
         .onSuccess { detail ->
           _uiState.update { state ->
             state.copy(
@@ -150,7 +456,7 @@ class MailViewModel(
               selectedDetail = detail,
               messages =
                 state.messages.map { item ->
-                  if (item.uid == header.uid) item.copy(isUnread = false) else item
+                  if (item.stableKey == header.stableKey) item.copy(isUnread = false) else item
                 },
             )
           }
@@ -178,15 +484,16 @@ class MailViewModel(
     _uiState.update { it.copy(previewImage = null) }
   }
 
-  fun openAttachment(context: Context, uid: Long, attachment: MailAttachment) {
-    val config = currentConfig()
+  fun openAttachment(context: Context, attachment: MailAttachment) {
+    val detail = _uiState.value.selectedDetail ?: return
+    val account = _uiState.value.accounts.firstOrNull { it.id == detail.accountId } ?: return
     val safeName = FileOpener.sanitizeFileName(attachment.fileName, "mail_attachment")
-    val tempFile = File(FileOpener.downloadsDir(context), "mail_${uid}_${System.nanoTime()}_$safeName")
+    val tempFile = File(FileOpener.downloadsDir(context), "mail_${detail.uid}_${System.nanoTime()}_$safeName")
 
     viewModelScope.launch {
       _uiState.update { it.copy(isOpeningAttachment = true, statusMessage = null) }
       mailClient
-        .downloadAttachment(config, uid, attachment.partIndex, tempFile)
+        .downloadAttachment(account, detail.folderFullName, detail.uid, attachment.partIndex, tempFile)
         .onSuccess { file ->
           val savedResult =
             FileOpener.saveFileToPublicDownloads(
@@ -250,11 +557,11 @@ class MailViewModel(
               title = detail.subject,
               dateEpochDay = detail.sentDate.toEpochDay(),
               timeRange = "",
-              note = "来自邮件：${detail.fromDisplay}\n$snippet",
+              note = "来自邮件（${detail.accountName}）：${detail.fromDisplay}\n$snippet",
               category = EventCategory.OTHER,
               isCompleted = false,
               source = EventSource.LOCAL,
-              externalId = "mail_${detail.uid}",
+              externalId = "mail_${detail.accountId}_${detail.folderFullName}_${detail.uid}",
             )
           )
         )
@@ -266,16 +573,6 @@ class MailViewModel(
 
   fun clearStatusMessage() {
     _uiState.update { it.copy(statusMessage = null) }
-  }
-
-  private fun currentConfig(): MailConfig {
-    val state = _uiState.value
-    return MailConfig(
-      email = state.emailInput.trim(),
-      appPassword = state.passwordInput.trim(),
-      imapHost = state.imapHostInput.trim().ifEmpty { MailConfig.DEFAULT_IMAP_HOST },
-      imapPort = state.imapPortInput.toIntOrNull() ?: MailConfig.DEFAULT_IMAP_PORT,
-    )
   }
 
   class Factory(

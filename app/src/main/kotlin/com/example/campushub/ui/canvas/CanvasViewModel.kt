@@ -61,7 +61,6 @@ data class CanvasUiState(
   val isFileOpening: Boolean = false,
   val dashboard: CanvasDashboardData? = null,
   val completedTasksExpanded: Boolean = false,
-  val noDueTasksExpanded: Boolean = false,
   val backStack: List<CanvasSubPage> = listOf(CanvasSubPage.Dashboard),
   val errorMessage: String? = null,
   val statusMessage: String? = null,
@@ -167,10 +166,6 @@ class CanvasViewModel(
 
   fun toggleCompletedTasksExpanded() {
     _uiState.update { it.copy(completedTasksExpanded = !it.completedTasksExpanded) }
-  }
-
-  fun toggleNoDueTasksExpanded() {
-    _uiState.update { it.copy(noDueTasksExpanded = !it.noDueTasksExpanded) }
   }
 
   fun connectAndFetch() {

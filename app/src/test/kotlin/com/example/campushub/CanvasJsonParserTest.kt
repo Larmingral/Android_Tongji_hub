@@ -146,7 +146,7 @@ class CanvasJsonParserTest {
   }
 
   @Test
-  fun groupAndSortTasks_separatesNoDueAndSortsByDistanceToToday() {
+  fun groupAndSortTasks_placesAllPendingFirstRegardlessOfDueDate() {
     val today = LocalDate.of(2026, 11, 23)
     fun task(id: String, due: LocalDate?, submitted: Boolean) =
       CanvasTaskItem(
@@ -181,16 +181,12 @@ class CanvasJsonParserTest {
       )
 
     assertEquals(
-      listOf("p_today", "p_tomorrow", "p_yesterday", "p_far_future"),
-      grouped.pendingWithDue.map { it.externalId },
+      listOf("p_today", "p_tomorrow", "p_yesterday", "p_far_future", "nodue_pending"),
+      grouped.pending.map { it.externalId },
     )
     assertEquals(
-      listOf("c_today", "c_yesterday", "c_future_near", "c_old"),
-      grouped.completedWithDue.map { it.externalId },
-    )
-    assertEquals(
-      listOf("nodue_pending", "nodue_done"),
-      grouped.noDueDate.map { it.externalId },
+      listOf("c_today", "c_yesterday", "c_future_near", "c_old", "nodue_done"),
+      grouped.completed.map { it.externalId },
     )
   }
 }

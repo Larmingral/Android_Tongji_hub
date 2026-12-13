@@ -331,9 +331,8 @@ private fun NativeCanvasDashboard(
 
     val dashboard = uiState.dashboard
     if (dashboard != null && groupedTasks != null) {
-      val pendingTasks = groupedTasks.pendingWithDue
-      val completedTasks = groupedTasks.completedWithDue
-      val noDueTasks = groupedTasks.noDueDate
+      val pendingTasks = groupedTasks.pending
+      val completedTasks = groupedTasks.completed
 
       item {
         Row(
@@ -341,7 +340,7 @@ private fun NativeCanvasDashboard(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
-            text = "待完成 DDL (${pendingTasks.size})",
+            text = "未完成任务 (${pendingTasks.size})",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
@@ -357,7 +356,7 @@ private fun NativeCanvasDashboard(
       if (pendingTasks.isEmpty()) {
         item {
           Text(
-            text = "近期暂无带截止日期的未完成任务",
+            text = "近期暂无未完成任务",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 4.dp),
@@ -379,21 +378,6 @@ private fun NativeCanvasDashboard(
         }
         if (uiState.completedTasksExpanded) {
           items(completedTasks, key = { "done_${it.externalId}" }) { task ->
-            CanvasTaskCard(task = task, onClick = { viewModel.openTask(task) })
-          }
-        }
-      }
-
-      if (noDueTasks.isNotEmpty()) {
-        item {
-          CollapsibleTaskHeader(
-            title = "无截止日期任务 (${noDueTasks.size})",
-            expanded = uiState.noDueTasksExpanded,
-            onToggle = viewModel::toggleNoDueTasksExpanded,
-          )
-        }
-        if (uiState.noDueTasksExpanded) {
-          items(noDueTasks, key = { "nodue_${it.externalId}" }) { task ->
             CanvasTaskCard(task = task, onClick = { viewModel.openTask(task) })
           }
         }
@@ -923,8 +907,11 @@ private fun CanvasTaskCard(
           text = "$dueLabel$scoreText",
           style = MaterialTheme.typography.labelMedium,
           color =
-            if (task.isSubmitted) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.error,
+            when {
+              task.isSubmitted -> MaterialTheme.colorScheme.primary
+              task.dueDate == null -> MaterialTheme.colorScheme.onSurfaceVariant
+              else -> MaterialTheme.colorScheme.error
+            },
         )
       }
     }

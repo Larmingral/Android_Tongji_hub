@@ -11,9 +11,8 @@ import kotlin.math.abs
 import kotlinx.serialization.json.Json
 
 data class CanvasGroupedTasks(
-  val pendingWithDue: List<CanvasTaskItem>,
-  val completedWithDue: List<CanvasTaskItem>,
-  val noDueDate: List<CanvasTaskItem>,
+  val pending: List<CanvasTaskItem>,
+  val completed: List<CanvasTaskItem>,
 )
 
 object CanvasJsonParser {
@@ -259,7 +258,7 @@ object CanvasJsonParser {
         }
     }
     val grouped = groupAndSortTasks(merged.values.toList(), today)
-    return grouped.pendingWithDue + grouped.completedWithDue + grouped.noDueDate
+    return grouped.pending + grouped.completed
   }
 
   fun groupAndSortTasks(
@@ -271,18 +270,14 @@ object CanvasJsonParser {
         { it.dueDate?.let { due -> abs(ChronoUnit.DAYS.between(today, due)) } ?: Long.MAX_VALUE },
         { it.dueDate?.let { due -> if (due.isBefore(today)) 1 else 0 } ?: 2 },
         { it.dueTimeText },
+        { it.courseName },
         { it.title },
       )
-    val pendingWithDue = tasks.filter { !it.isSubmitted && it.dueDate != null }.sortedWith(comparator)
-    val completedWithDue = tasks.filter { it.isSubmitted && it.dueDate != null }.sortedWith(comparator)
-    val noDueDate =
-      tasks
-        .filter { it.dueDate == null }
-        .sortedWith(compareBy<CanvasTaskItem> { it.isSubmitted }.thenBy { it.courseName }.thenBy { it.title })
+    val pending = tasks.filter { !it.isSubmitted }.sortedWith(comparator)
+    val completed = tasks.filter { it.isSubmitted }.sortedWith(comparator)
     return CanvasGroupedTasks(
-      pendingWithDue = pendingWithDue,
-      completedWithDue = completedWithDue,
-      noDueDate = noDueDate,
+      pending = pending,
+      completed = completed,
     )
   }
 
