@@ -7,7 +7,6 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
-import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -142,6 +141,21 @@ fun rememberWebViewFileChooserHandler(): WebViewFileChooserHandler {
   return handler
 }
 
+data class WebDownloadRequest(
+  val url: String,
+  val userAgent: String,
+  val contentDisposition: String,
+  val mimeType: String,
+  val pageUrl: String,
+  val pageTitle: String,
+)
+
+data class WebDownloadTarget(
+  val subFolderSegments: List<String> = emptyList(),
+  val locationTag: String? = null,
+  val fallbackBaseName: String? = null,
+)
+
 private val webDownloadHttpClient by lazy {
   OkHttpClient.Builder()
     .followRedirects(true)
@@ -152,23 +166,29 @@ private val webDownloadHttpClient by lazy {
 @Composable
 fun rememberWebViewDownloadTrigger(
   onStatusMessage: (String) -> Unit,
-): (url: String, userAgent: String, contentDisposition: String, mimetype: String) -> Unit {
+  resolveTarget: (WebDownloadRequest) -> WebDownloadTarget = { WebDownloadTarget() },
+): (WebDownloadRequest) -> Unit {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
-  return remember(context, scope, onStatusMessage) {
-    { url, userAgent, contentDisposition, mimetype ->
+  return remember(context, scope, onStatusMessage, resolveTarget) {
+    { request ->
+      val url = request.url
       if (url.startsWith("http://") || url.startsWith("https://")) {
         scope.launch {
-          val guessed =
-            FileOpener.sanitizeFileName(
-              URLUtil.guessFileName(url, contentDisposition, mimetype),
-              "webview_download",
+          val target = resolveTarget(request)
+          val initialGuessed =
+            FileOpener.resolveDownloadFileName(
+              listenerContentDisposition = request.contentDisposition,
+              originalUrl = url,
+              mimeType = request.mimeType,
+              locationTag = target.locationTag,
+              fallbackBaseName = target.fallbackBaseName,
             )
-          onStatusMessage("正在下载 $guessed...")
+          onStatusMessage("正在下载 $initialGuessed...")
           val result =
             withContext(Dispatchers.IO) {
-              downloadWebUrlToPublicFolder(context, url, userAgent, guessed, mimetype)
+              downloadWebUrlToPublicFolder(context, request, target)
             }
           result.fold(
             onSuccess = { saved ->
@@ -189,40 +209,64 @@ fun rememberWebViewDownloadTrigger(
 
 private fun downloadWebUrlToPublicFolder(
   context: Context,
-  url: String,
-  userAgent: String,
-  fileName: String,
-  mimeType: String,
+  request: WebDownloadRequest,
+  target: WebDownloadTarget,
 ): Result<com.example.campushub.util.SavedDownload> =
   runCatching {
-    val cookies = CookieManager.getInstance().getCookie(url).orEmpty()
+    val cookies = CookieManager.getInstance().getCookie(request.url).orEmpty()
     val req =
       Request.Builder()
-        .url(url)
+        .url(request.url)
         .apply {
           if (cookies.isNotBlank()) header("Cookie", cookies)
-          if (userAgent.isNotBlank()) header("User-Agent", userAgent)
+          if (request.userAgent.isNotBlank()) header("User-Agent", request.userAgent)
+          if (request.pageUrl.startsWith("http://") || request.pageUrl.startsWith("https://")) {
+            header("Referer", request.pageUrl)
+          }
         }
         .get()
         .build()
 
-    val tempFile = File(FileOpener.downloadsDir(context), "web_${System.nanoTime()}_$fileName")
+    val tempFile = File(FileOpener.downloadsDir(context), "web_${System.nanoTime()}.tmp")
     try {
+      var respContentDisposition: String? = null
+      var respFinalUrl: String? = null
+      var respContentType: String? = null
+
       webDownloadHttpClient.newCall(req).execute().use { resp ->
         if (!resp.isSuccessful) {
           throw IOException("HTTP ${resp.code}")
         }
+        respContentDisposition = resp.header("Content-Disposition")
+        respFinalUrl = resp.request.url.toString()
+        respContentType = resp.header("Content-Type")?.substringBefore(';')?.trim()
         val body = resp.body ?: throw IOException("响应内容为空")
         tempFile.outputStream().use { out ->
           body.byteStream().use { input -> input.copyTo(out) }
           out.flush()
         }
       }
+
+      val effectiveMime =
+        respContentType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+          ?: request.mimeType
+      val resolvedName =
+        FileOpener.resolveDownloadFileName(
+          responseContentDisposition = respContentDisposition,
+          listenerContentDisposition = request.contentDisposition,
+          finalUrl = respFinalUrl,
+          originalUrl = request.url,
+          mimeType = effectiveMime,
+          locationTag = target.locationTag,
+          fallbackBaseName = target.fallbackBaseName,
+        )
+
       FileOpener.saveFileToPublicDownloads(
         context = context,
         sourceFile = tempFile,
-        desiredFileName = fileName,
-        explicitMimeType = mimeType,
+        desiredFileName = resolvedName,
+        explicitMimeType = effectiveMime,
+        subFolderSegments = target.subFolderSegments,
       ).getOrThrow()
     } finally {
       tempFile.delete()
@@ -230,9 +274,18 @@ private fun downloadWebUrlToPublicFolder(
   }
 
 fun WebView.attachPublicDownloadListener(
-  onDownload: (url: String, userAgent: String, contentDisposition: String, mimetype: String) -> Unit,
+  onDownload: (WebDownloadRequest) -> Unit,
 ) {
   setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-    onDownload(url.orEmpty(), userAgent.orEmpty(), contentDisposition.orEmpty(), mimetype.orEmpty())
+    onDownload(
+      WebDownloadRequest(
+        url = url.orEmpty(),
+        userAgent = userAgent.orEmpty(),
+        contentDisposition = contentDisposition.orEmpty(),
+        mimeType = mimetype.orEmpty(),
+        pageUrl = this.url.orEmpty(),
+        pageTitle = this.title.orEmpty(),
+      )
+    )
   }
 }

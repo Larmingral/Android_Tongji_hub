@@ -340,7 +340,13 @@ class CanvasViewModel(
     }
   }
 
-  fun openCourseFile(context: Context, fileItem: CanvasFileItem) {
+  fun openCourseFile(
+    context: Context,
+    course: CanvasCourse,
+    fileItem: CanvasFileItem,
+    locationTag: String = "课件",
+    fallbackBaseName: String? = null,
+  ) {
     val downloadUrl = fileItem.downloadUrl
     if (downloadUrl.isNullOrBlank()) {
       _uiState.update { it.copy(statusMessage = "该文件暂无可用下载地址") }
@@ -351,6 +357,9 @@ class CanvasViewModel(
       fileName = fileItem.displayName,
       mimeType = fileItem.mimeType,
       downloadUrl = downloadUrl,
+      subFolderSegments = listOf("Canvas", course.name),
+      locationTag = locationTag,
+      fallbackBaseName = fallbackBaseName,
     )
   }
 
@@ -358,7 +367,13 @@ class CanvasViewModel(
     if (item.type.equals("File", ignoreCase = true)) {
       val matched = item.contentId?.let { cid -> cachedFiles.firstOrNull { it.id == cid } }
       if (matched != null && !matched.downloadUrl.isNullOrBlank()) {
-        openCourseFile(context, matched)
+        openCourseFile(
+          context = context,
+          course = course,
+          fileItem = matched,
+          locationTag = "章节",
+          fallbackBaseName = item.title,
+        )
         return
       }
       val apiUrl = item.apiUrl
@@ -371,7 +386,13 @@ class CanvasViewModel(
           }
             .onSuccess { resolved ->
               _uiState.update { it.copy(isFileOpening = false) }
-              openCourseFile(context, resolved)
+              openCourseFile(
+                context = context,
+                course = course,
+                fileItem = resolved,
+                locationTag = "章节",
+                fallbackBaseName = item.title,
+              )
             }
             .onFailure {
               _uiState.update { it.copy(isFileOpening = false) }
@@ -401,23 +422,48 @@ class CanvasViewModel(
     fileName: String,
     mimeType: String?,
     downloadUrl: String,
+    subFolderSegments: List<String>,
+    locationTag: String,
+    fallbackBaseName: String? = null,
   ) {
     val state = _uiState.value
-    val safeName = FileOpener.sanitizeFileName(fileName, "canvas_file")
-    val tempFile = File(FileOpener.downloadsDir(context), "canvas_${System.nanoTime()}_$safeName")
+    val safeTempName = FileOpener.sanitizeFileName(fileName, "canvas_file")
+    val tempFile = File(FileOpener.downloadsDir(context), "canvas_${System.nanoTime()}_$safeTempName")
 
     viewModelScope.launch {
       _uiState.update { it.copy(isFileOpening = true, statusMessage = null) }
+      var respContentDisposition: String? = null
+      var respFinalUrl: String? = null
+      var respContentType: String? = null
+
       withCanvasAutoSsoRetry(state.baseUrl) {
-        apiClient.downloadFile(downloadUrl, token = "", tempFile, state.baseUrl)
+        apiClient.downloadFile(downloadUrl, token = "", tempFile, state.baseUrl) { cd, finalUrl, ct ->
+          respContentDisposition = cd
+          respFinalUrl = finalUrl
+          respContentType = ct
+        }
       }
         .onSuccess { downloaded ->
+          val effectiveMime =
+            respContentType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+              ?: mimeType
+          val finalName =
+            FileOpener.resolveDownloadFileName(
+              preferredName = fileName,
+              responseContentDisposition = respContentDisposition,
+              finalUrl = respFinalUrl,
+              originalUrl = downloadUrl,
+              mimeType = effectiveMime,
+              locationTag = locationTag,
+              fallbackBaseName = fallbackBaseName,
+            )
           val savedResult =
             FileOpener.saveFileToPublicDownloads(
               context = context,
               sourceFile = downloaded,
-              desiredFileName = safeName,
-              explicitMimeType = mimeType,
+              desiredFileName = finalName,
+              explicitMimeType = effectiveMime,
+              subFolderSegments = subFolderSegments,
             )
           downloaded.delete()
           savedResult.fold(
@@ -433,6 +479,8 @@ class CanvasViewModel(
                         contentUri = saved.uri,
                         mimeType = saved.mimeType,
                         alreadySavedPath = saved.displayPath,
+                        saveSubFolderSegments = subFolderSegments,
+                        saveLocationTag = locationTag,
                       ),
                   )
                 }

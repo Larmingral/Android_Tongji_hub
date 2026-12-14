@@ -1336,6 +1336,7 @@ private fun MailDetailView(
                     InlineMailImage(
                       source = block.source,
                       altText = block.altText,
+                      accountName = detail.accountName,
                       inlineImageFiles = detail.inlineImageFiles,
                       onPreview = viewModel::openImagePreview,
                     )
@@ -1399,6 +1400,7 @@ private val remoteImageClient by lazy { OkHttpClient() }
 private fun InlineMailImage(
   source: MailImageSource,
   altText: String,
+  accountName: String,
   inlineImageFiles: Map<String, String>,
   onPreview: (ImagePreviewPayload) -> Unit,
 ) {
@@ -1459,6 +1461,7 @@ private fun InlineMailImage(
           .clip(RoundedCornerShape(8.dp))
           .clickable {
             val title = altText.ifBlank { "邮件内嵌图片" }
+            val subFolders = listOf("邮件", accountName.ifBlank { "默认邮箱" })
             val path = cachedPath
             when {
               path != null ->
@@ -1467,6 +1470,8 @@ private fun InlineMailImage(
                     title = title,
                     localFilePath = path,
                     imageUrl = (source as? MailImageSource.RemoteUrl)?.url,
+                    saveSubFolderSegments = subFolders,
+                    saveLocationTag = "邮件",
                   )
                 )
               source is MailImageSource.Base64Data ->
@@ -1475,6 +1480,8 @@ private fun InlineMailImage(
                     title = title,
                     base64Data = source.base64,
                     mimeType = source.mimeType,
+                    saveSubFolderSegments = subFolders,
+                    saveLocationTag = "邮件",
                   )
                 )
               source is MailImageSource.RemoteUrl ->
@@ -1482,6 +1489,8 @@ private fun InlineMailImage(
                   ImagePreviewPayload(
                     title = title,
                     imageUrl = source.url,
+                    saveSubFolderSegments = subFolders,
+                    saveLocationTag = "邮件",
                   )
                 )
             }

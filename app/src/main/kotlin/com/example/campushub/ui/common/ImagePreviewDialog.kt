@@ -70,6 +70,8 @@ data class ImagePreviewPayload(
   val cookies: String? = null,
   val mimeType: String? = null,
   val alreadySavedPath: String? = null,
+  val saveSubFolderSegments: List<String> = listOf("图片"),
+  val saveLocationTag: String? = null,
 )
 
 private val previewHttpClient by lazy { OkHttpClient() }
@@ -249,7 +251,13 @@ fun ImagePreviewDialog(
             onClick = {
               val bytes = rawBytes ?: return@TextButton
               scope.launch {
-                val fileName = buildDownloadImageName(payload.title, payload.imageUrl, resolvedMime)
+                val fileName =
+                  buildDownloadImageName(
+                    title = payload.title,
+                    imageUrl = payload.imageUrl,
+                    mimeType = resolvedMime,
+                    locationTag = payload.saveLocationTag,
+                  )
                 val saved =
                   withContext(Dispatchers.IO) {
                     FileOpener.saveBytesToPublicDownloads(
@@ -257,6 +265,7 @@ fun ImagePreviewDialog(
                       bytes = bytes,
                       desiredFileName = fileName,
                       explicitMimeType = resolvedMime,
+                      subFolderSegments = payload.saveSubFolderSegments,
                     )
                   }
                 saved.fold(
@@ -286,7 +295,13 @@ fun ImagePreviewDialog(
                   return@launch
                 }
                 val bytes = rawBytes ?: return@launch
-                val fileName = buildDownloadImageName(payload.title, payload.imageUrl, resolvedMime)
+                val fileName =
+                  buildDownloadImageName(
+                    title = payload.title,
+                    imageUrl = payload.imageUrl,
+                    mimeType = resolvedMime,
+                    locationTag = payload.saveLocationTag,
+                  )
                 val cached =
                   withContext(Dispatchers.IO) {
                     File(FileOpener.downloadsDir(context), "preview_$fileName").apply {
@@ -395,23 +410,19 @@ private fun decodeSampledBitmap(bytes: ByteArray, maxDimension: Int): android.gr
   return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
 }
 
-private fun buildDownloadImageName(title: String, imageUrl: String?, mimeType: String?): String {
-  val extFromMime =
-    when (mimeType?.lowercase()) {
-      "image/png" -> "png"
-      "image/webp" -> "webp"
-      "image/gif" -> "gif"
-      "image/bmp" -> "bmp"
-      else -> "jpg"
-    }
-  val candidate =
-    imageUrl
-      ?.takeIf { it.startsWith("http") }
-      ?.let { runCatching { Uri.parse(it).lastPathSegment }.getOrNull() }
-      ?.takeIf { it.isNotBlank() && it.contains('.') }
-      ?: title.takeIf { it.isNotBlank() && it != "图片预览" }
-      ?: "image_${System.currentTimeMillis()}"
-
-  val safe = FileOpener.sanitizeFileName(candidate, "image")
-  return if (FileOpener.isImageFile(safe)) safe else "$safe.$extFromMime"
+private fun buildDownloadImageName(
+  title: String,
+  imageUrl: String?,
+  mimeType: String?,
+  locationTag: String? = null,
+): String {
+  val effectiveMime = mimeType?.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/jpeg"
+  val preferredTitle = title.takeIf { it.isNotBlank() && it != "图片预览" }
+  return FileOpener.resolveDownloadFileName(
+    preferredName = preferredTitle,
+    finalUrl = imageUrl?.takeIf { it.startsWith("http", ignoreCase = true) },
+    mimeType = effectiveMime,
+    locationTag = locationTag,
+    fallbackBaseName = preferredTitle ?: "图片",
+  )
 }

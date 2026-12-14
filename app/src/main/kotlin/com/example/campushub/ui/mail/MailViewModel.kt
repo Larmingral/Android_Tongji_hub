@@ -487,6 +487,15 @@ class MailViewModel(
   fun openAttachment(context: Context, attachment: MailAttachment) {
     val detail = _uiState.value.selectedDetail ?: return
     val account = _uiState.value.accounts.firstOrNull { it.id == detail.accountId } ?: return
+    val accountLabel = account.displayName.ifBlank { "默认邮箱" }
+    val mailSubFolders = listOf("邮件", accountLabel)
+    val resolvedName =
+      FileOpener.resolveDownloadFileName(
+        preferredName = attachment.fileName,
+        mimeType = attachment.mimeType,
+        locationTag = "邮件",
+        fallbackBaseName = detail.subject,
+      )
     val safeName = FileOpener.sanitizeFileName(attachment.fileName, "mail_attachment")
     val tempFile = File(FileOpener.downloadsDir(context), "mail_${detail.uid}_${System.nanoTime()}_$safeName")
 
@@ -499,8 +508,9 @@ class MailViewModel(
             FileOpener.saveFileToPublicDownloads(
               context = context,
               sourceFile = file,
-              desiredFileName = safeName,
+              desiredFileName = resolvedName,
               explicitMimeType = attachment.mimeType,
+              subFolderSegments = mailSubFolders,
             )
           file.delete()
           savedResult.fold(
@@ -516,6 +526,8 @@ class MailViewModel(
                         contentUri = saved.uri,
                         mimeType = saved.mimeType,
                         alreadySavedPath = saved.displayPath,
+                        saveSubFolderSegments = mailSubFolders,
+                        saveLocationTag = "邮件",
                       ),
                   )
                 }

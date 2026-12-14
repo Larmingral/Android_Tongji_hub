@@ -283,6 +283,7 @@ object GitHubUpdateManager {
             sourceFile = targetFile,
             desiredFileName = safeName,
             explicitMimeType = "application/vnd.android.package-archive",
+            subFolderSegments = listOf("更新包"),
           )
         }
         targetFile

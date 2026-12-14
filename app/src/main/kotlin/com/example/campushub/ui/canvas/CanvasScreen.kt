@@ -84,9 +84,11 @@ import com.example.campushub.data.canvas.CanvasViewMode
 import com.example.campushub.ui.auth.TongjiCredentialDialog
 import com.example.campushub.ui.auth.TongjiSsoStatusRow
 import com.example.campushub.ui.common.ImagePreviewDialog
+import com.example.campushub.ui.common.WebDownloadTarget
 import com.example.campushub.ui.common.attachPublicDownloadListener
 import com.example.campushub.ui.common.rememberWebViewDownloadTrigger
 import com.example.campushub.ui.common.rememberWebViewFileChooserHandler
+import com.example.campushub.util.FileOpener
 import com.example.campushub.util.HtmlTextCleaner
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -149,6 +151,7 @@ fun CanvasScreen(
           homeUrl = uiState.baseUrl,
           targetUrl = uiState.webUrlToLoad,
           reloadNonce = uiState.webReloadNonce,
+          courses = uiState.dashboard?.courses.orEmpty(),
           statusMessage = uiState.statusMessage,
           onDismissStatus = viewModel::clearStatusMessage,
           onWebDownloadStatus = viewModel::reportStatusMessage,
@@ -618,7 +621,9 @@ private fun NativeCourseDetailPage(
                           MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                         ),
                       modifier =
-                        Modifier.fillMaxWidth().clickable { viewModel.openCourseFile(context, file) },
+                        Modifier.fillMaxWidth().clickable {
+                          viewModel.openCourseFile(context, page.course, file, locationTag = "课件")
+                        },
                     ) {
                       Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -997,6 +1002,7 @@ private fun PersistentCanvasWebView(
   homeUrl: String,
   targetUrl: String,
   reloadNonce: Int,
+  courses: List<CanvasCourse>,
   statusMessage: String?,
   onDismissStatus: () -> Unit,
   onWebDownloadStatus: (String) -> Unit,
@@ -1010,8 +1016,26 @@ private fun PersistentCanvasWebView(
   var canGoForward by remember { mutableStateOf(false) }
   var currentTitle by remember { mutableStateOf("Canvas") }
   var lastRequestedKey by remember { mutableStateOf<Pair<String, Int>?>(null) }
+  val coursesById = remember(courses) { courses.associate { it.id to it.name } }
   val fileChooserHandler = rememberWebViewFileChooserHandler()
-  val webDownloadTrigger = rememberWebViewDownloadTrigger(onWebDownloadStatus)
+  val webDownloadTrigger =
+    rememberWebViewDownloadTrigger(
+      onStatusMessage = onWebDownloadStatus,
+      resolveTarget = { req ->
+        val ctx =
+          FileOpener.resolveCanvasWebDownloadContext(
+            downloadUrl = req.url,
+            pageUrl = req.pageUrl,
+            pageTitle = req.pageTitle,
+            coursesById = coursesById,
+          )
+        WebDownloadTarget(
+          subFolderSegments = ctx.subFolderSegments,
+          locationTag = ctx.locationTag,
+          fallbackBaseName = ctx.fallbackBaseName,
+        )
+      },
+    )
 
   BackHandler(enabled = canGoBack) { webViewRef?.goBack() }
 

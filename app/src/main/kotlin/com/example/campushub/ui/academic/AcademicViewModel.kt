@@ -367,13 +367,40 @@ class AcademicViewModel(
     val safeName = FileOpener.sanitizeFileName(attachment.fileName, "tongji_attachment")
     val tempFile = File(FileOpener.downloadsDir(context), "tj_${System.nanoTime()}_$safeName")
     val session = _uiState.value.dashboard?.session
+    val noticeTitle = _uiState.value.selectedNotice?.title
 
     viewModelScope.launch {
       _uiState.update { it.copy(isAttachmentOpening = true, attachmentStatus = null) }
-      val outcome = withAutoSsoRetry { apiClient.downloadAttachment(attachment, session, tempFile) }
+      var respCd: String? = null
+      var respFinalUrl: String? = null
+      var respContentType: String? = null
+      val outcome =
+        withAutoSsoRetry {
+          apiClient.downloadAttachment(attachment, session, tempFile) { cd, finalUrl, ct ->
+            respCd = cd
+            respFinalUrl = finalUrl
+            respContentType = ct
+          }
+        }
       outcome.result
         .onSuccess { downloaded ->
-          exportAndOpenDownloadedFile(context, downloaded, safeName)
+          val resolvedName =
+            FileOpener.resolveDownloadFileName(
+              preferredName = attachment.fileName,
+              responseContentDisposition = respCd,
+              finalUrl = respFinalUrl,
+              mimeType = respContentType,
+              locationTag = "通知",
+              fallbackBaseName = noticeTitle,
+            )
+          exportAndOpenDownloadedFile(
+            context = context,
+            tempFile = downloaded,
+            desiredFileName = resolvedName,
+            explicitMimeType = respContentType,
+            subFolderSegments = listOf("教务通知"),
+            locationTag = "通知",
+          )
         }
         .onFailure { err ->
           tempFile.delete()
@@ -403,12 +430,40 @@ class AcademicViewModel(
       val safeName = FileOpener.sanitizeFileName(fallbackName, "notice_attachment")
       val tempFile = File(FileOpener.downloadsDir(context), "tj_link_${System.nanoTime()}_$safeName")
       val session = _uiState.value.dashboard?.session
+      val noticeTitle = _uiState.value.selectedNotice?.title
       viewModelScope.launch {
         _uiState.update { it.copy(isAttachmentOpening = true, attachmentStatus = null) }
-        val outcome = withAutoSsoRetry { apiClient.downloadUrlWithSession(cleanUrl, session, tempFile) }
+        var respCd: String? = null
+        var respFinalUrl: String? = null
+        var respContentType: String? = null
+        val outcome =
+          withAutoSsoRetry {
+            apiClient.downloadUrlWithSession(cleanUrl, session, tempFile) { cd, finalUrl, ct ->
+              respCd = cd
+              respFinalUrl = finalUrl
+              respContentType = ct
+            }
+          }
         outcome.result
           .onSuccess { downloaded ->
-            exportAndOpenDownloadedFile(context, downloaded, safeName)
+            val resolvedName =
+              FileOpener.resolveDownloadFileName(
+                preferredName = fallbackName,
+                responseContentDisposition = respCd,
+                finalUrl = respFinalUrl,
+                originalUrl = cleanUrl,
+                mimeType = respContentType,
+                locationTag = "通知",
+                fallbackBaseName = noticeTitle,
+              )
+            exportAndOpenDownloadedFile(
+              context = context,
+              tempFile = downloaded,
+              desiredFileName = resolvedName,
+              explicitMimeType = respContentType,
+              subFolderSegments = listOf("教务通知"),
+              locationTag = "通知",
+            )
           }
           .onFailure { err ->
             tempFile.delete()
@@ -438,12 +493,17 @@ class AcademicViewModel(
     context: Context,
     tempFile: File,
     desiredFileName: String,
+    explicitMimeType: String? = null,
+    subFolderSegments: List<String> = emptyList(),
+    locationTag: String? = null,
   ) {
     val savedResult =
       FileOpener.saveFileToPublicDownloads(
         context = context,
         sourceFile = tempFile,
         desiredFileName = desiredFileName,
+        explicitMimeType = explicitMimeType,
+        subFolderSegments = subFolderSegments,
       )
     tempFile.delete()
     savedResult.fold(
@@ -459,6 +519,8 @@ class AcademicViewModel(
                   contentUri = saved.uri,
                   mimeType = saved.mimeType,
                   alreadySavedPath = saved.displayPath,
+                  saveSubFolderSegments = subFolderSegments,
+                  saveLocationTag = locationTag,
                 ),
             )
           }

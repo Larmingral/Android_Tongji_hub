@@ -104,6 +104,7 @@ import com.example.campushub.ui.auth.TongjiCredentialDialog
 import com.example.campushub.ui.auth.TongjiSsoStatusRow
 import com.example.campushub.ui.common.ImagePreviewDialog
 import com.example.campushub.ui.common.ImagePreviewPayload
+import com.example.campushub.ui.common.WebDownloadTarget
 import com.example.campushub.ui.common.attachPublicDownloadListener
 import com.example.campushub.ui.common.rememberWebViewDownloadTrigger
 import com.example.campushub.ui.common.rememberWebViewFileChooserHandler
@@ -1011,6 +1012,8 @@ private class NoticeImageBridge(
           title = getTitle().ifBlank { "通知图片" },
           imageUrl = cleanSrc,
           cookies = cookies,
+          saveSubFolderSegments = listOf("教务通知"),
+          saveLocationTag = "通知",
         )
       )
     }
@@ -1311,7 +1314,17 @@ private fun EmergencyAcademicWebView(
   var currentTitle by remember { mutableStateOf("同济统一身份认证") }
   var webDownloadStatus by remember { mutableStateOf<String?>(null) }
   val fileChooserHandler = rememberWebViewFileChooserHandler()
-  val webDownloadTrigger = rememberWebViewDownloadTrigger { webDownloadStatus = it }
+  val webDownloadTrigger =
+    rememberWebViewDownloadTrigger(
+      onStatusMessage = { webDownloadStatus = it },
+      resolveTarget = { req ->
+        WebDownloadTarget(
+          subFolderSegments = listOf("教务"),
+          locationTag = "教务",
+          fallbackBaseName = req.pageTitle.takeIf { it.isNotBlank() && it != "同济统一身份认证" },
+        )
+      },
+    )
 
   BackHandler(enabled = true) {
     if (canGoBack) {

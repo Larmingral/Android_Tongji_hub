@@ -268,6 +268,7 @@ class TongjiAcademicApiClient {
     attachment: AcademicAttachment,
     session: AcademicSessionInfo?,
     destFile: File,
+    onResponseMetadata: ((contentDisposition: String?, finalUrl: String?, contentType: String?) -> Unit)? = null,
   ): Result<File> =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -276,7 +277,7 @@ class TongjiAcademicApiClient {
           throw IOException("附件下载地址为空，无法下载")
         }
         if (rawLoc.startsWith("http://") || rawLoc.startsWith("https://")) {
-          return@runCatching downloadBinaryToFile(rawLoc, session?.sessionId.orEmpty(), destFile)
+          return@runCatching downloadBinaryToFile(rawLoc, session?.sessionId.orEmpty(), destFile, onResponseMetadata)
         }
 
         val ts = System.currentTimeMillis()
@@ -293,7 +294,7 @@ class TongjiAcademicApiClient {
         var lastError: Throwable? = null
         for (url in candidates) {
           val attempt = runCatching {
-            downloadBinaryToFile(url, session?.sessionId.orEmpty(), destFile)
+            downloadBinaryToFile(url, session?.sessionId.orEmpty(), destFile, onResponseMetadata)
           }
           if (attempt.isSuccess) return@runCatching attempt.getOrThrow()
           val err = attempt.exceptionOrNull()
@@ -308,10 +309,11 @@ class TongjiAcademicApiClient {
     url: String,
     session: AcademicSessionInfo?,
     destFile: File,
+    onResponseMetadata: ((contentDisposition: String?, finalUrl: String?, contentType: String?) -> Unit)? = null,
   ): Result<File> =
     withContext(Dispatchers.IO) {
       runCatching {
-        downloadBinaryToFile(url, session?.sessionId.orEmpty(), destFile)
+        downloadBinaryToFile(url, session?.sessionId.orEmpty(), destFile, onResponseMetadata)
       }
     }
 
@@ -319,6 +321,7 @@ class TongjiAcademicApiClient {
     url: String,
     sessionId: String,
     destFile: File,
+    onResponseMetadata: ((contentDisposition: String?, finalUrl: String?, contentType: String?) -> Unit)? = null,
   ): File {
     val cookies = CookieManager.getInstance().getCookie(BASE_URL).orEmpty()
     if (cookies.isBlank()) {
@@ -358,6 +361,11 @@ class TongjiAcademicApiClient {
         throw IOException("附件下载接口返回错误：${msg.take(120)}")
       }
       val body = response.body ?: throw IOException("附件内容为空")
+      onResponseMetadata?.invoke(
+        response.header("Content-Disposition"),
+        response.request.url.toString(),
+        contentType.ifBlank { null },
+      )
       destFile.parentFile?.mkdirs()
       body.byteStream().use { input ->
         destFile.outputStream().use { output -> input.copyTo(output) }

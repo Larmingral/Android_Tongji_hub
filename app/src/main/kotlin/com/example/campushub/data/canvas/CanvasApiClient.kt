@@ -260,6 +260,7 @@ class CanvasApiClient(
     token: String,
     destFile: File,
     baseUrl: String = CanvasConfigStore.DEFAULT_CANVAS_URL,
+    onResponseMetadata: ((contentDisposition: String?, finalUrl: String?, contentType: String?) -> Unit)? = null,
   ): Result<File> =
     withContext(Dispatchers.IO) {
       val cleanBase = CanvasConfigStore.normalizeBaseUrl(baseUrl)
@@ -274,6 +275,11 @@ class CanvasApiClient(
               .build()
           downloadClient.newCall(bearerReq).execute().use { response ->
             if (response.isSuccessful && !isLoginLanding(response)) {
+              onResponseMetadata?.invoke(
+                response.header("Content-Disposition"),
+                response.request.url.toString(),
+                response.header("Content-Type")?.substringBefore(';')?.trim(),
+              )
               writeResponseToFile(response, destFile)
               return@runCatching destFile
             }
@@ -300,6 +306,11 @@ class CanvasApiClient(
           if (!response.isSuccessful) {
             throw CanvasHttpException(response.code, "下载文件失败（HTTP ${response.code}）")
           }
+          onResponseMetadata?.invoke(
+            response.header("Content-Disposition"),
+            response.request.url.toString(),
+            response.header("Content-Type")?.substringBefore(';')?.trim(),
+          )
           writeResponseToFile(response, destFile)
         }
         destFile
