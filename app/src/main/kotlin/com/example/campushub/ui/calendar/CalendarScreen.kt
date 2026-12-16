@@ -43,11 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -150,55 +146,113 @@ fun CalendarScreen(
   Column(
     modifier = modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)
   ) {
-    // Top navigation + Month/Week mode switcher
+    // Top navigation + compact Month/Week switcher + Today + Add Event
     Row(
       modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      IconButton(onClick = viewModel::previousPeriod, modifier = Modifier.size(34.dp)) {
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一页")
+      Row(
+        modifier = Modifier.weight(1f),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(onClick = viewModel::previousPeriod, modifier = Modifier.size(30.dp)) {
+          Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一页")
+        }
+        Text(
+          text = headerTitle,
+          fontSize = 15.sp,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier =
+            Modifier.weight(1f, fill = false)
+              .combinedClickable(
+                onClick = {},
+                onLongClick = { showAboutDialog = true },
+              ),
+        )
+        IconButton(onClick = viewModel::nextPeriod, modifier = Modifier.size(30.dp)) {
+          Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一页")
+        }
       }
-      Text(
-        text = headerTitle,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        modifier =
-          Modifier.combinedClickable(
-            onClick = {},
-            onLongClick = { showAboutDialog = true },
-          ),
-      )
-      IconButton(onClick = viewModel::nextPeriod, modifier = Modifier.size(34.dp)) {
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一页")
-      }
-      Spacer(modifier = Modifier.weight(1f))
 
-      SingleChoiceSegmentedButtonRow(modifier = Modifier.height(34.dp)) {
-        CalendarDisplayMode.entries.forEachIndexed { index, mode ->
-          SegmentedButton(
-            selected = uiState.displayMode == mode,
-            onClick = { viewModel.setDisplayMode(mode) },
-            shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
-          ) {
-            Text(mode.label, fontSize = 12.sp)
+      Spacer(modifier = Modifier.width(4.dp))
+
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+      ) {
+        Row(
+          modifier = Modifier.padding(2.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          CalendarDisplayMode.entries.forEach { mode ->
+            val selected = uiState.displayMode == mode
+            Box(
+              modifier =
+                Modifier.height(28.dp)
+                  .clip(RoundedCornerShape(14.dp))
+                  .background(
+                    if (selected) MaterialTheme.colorScheme.primaryContainer
+                    else Color.Transparent
+                  )
+                  .clickable { viewModel.setDisplayMode(mode) }
+                  .padding(horizontal = 10.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = mode.label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color =
+                  if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                  else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
           }
         }
       }
 
       Spacer(modifier = Modifier.width(6.dp))
-      OutlinedButton(
-        onClick = viewModel::jumpToToday,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-        modifier = Modifier.height(32.dp),
+
+      Surface(
+        shape = CircleShape,
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier =
+          Modifier.size(32.dp)
+            .clip(CircleShape)
+            .clickable(onClick = viewModel::jumpToToday),
       ) {
-        Text("今", fontSize = 12.sp)
+        Box(contentAlignment = Alignment.Center) {
+          Text(
+            text = "今",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
       }
-      IconButton(
-        onClick = { viewModel.openNewEventEditor(LocalDate.now()) },
-        modifier = Modifier.size(36.dp),
+
+      Spacer(modifier = Modifier.width(6.dp))
+
+      Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier =
+          Modifier.size(32.dp)
+            .clip(CircleShape)
+            .clickable { viewModel.openNewEventEditor(uiState.selectedDate ?: LocalDate.now()) },
       ) {
-        Icon(Icons.Default.Add, contentDescription = "新建日程")
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Default.Add,
+            contentDescription = "新建日程",
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(18.dp),
+          )
+        }
       }
     }
 
