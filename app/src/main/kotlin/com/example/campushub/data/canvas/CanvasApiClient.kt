@@ -47,9 +47,10 @@ class CanvasApiClient(
     withContext(Dispatchers.IO) {
       val cleanBase = CanvasConfigStore.normalizeBaseUrl(baseUrl)
       runCatching {
-        val cookies = cookieProvider(cleanBase).orEmpty()
+        val targetUrl = "$cleanBase/api/v1/users/self"
+        val cookies = resolveCookies(targetUrl, cleanBase)
         if (cookies.isBlank()) return@runCatching false
-        val body = getWithCookie("$cleanBase/api/v1/users/self", cookies, hadToken = false)
+        val body = getWithCookie(targetUrl, cookies, hadToken = false)
         CanvasJsonParser.parseUser(body).id > 0L
       }.getOrDefault(false)
     }

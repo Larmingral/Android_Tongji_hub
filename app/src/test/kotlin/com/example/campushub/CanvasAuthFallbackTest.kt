@@ -177,6 +177,33 @@ class CanvasAuthFallbackTest {
     assertTrue(err is CanvasHttpException && err.statusCode == 403)
   }
 
+  @Test
+  fun hasValidCookieSession_queriesApiUsersSelfUrlFirst() = runTest {
+    val queriedUrls = mutableListOf<String>()
+    val interceptor = Interceptor { chain ->
+      val req = chain.request()
+      if (req.url.encodedPath.endsWith("/api/v1/users/self") &&
+        req.header("Cookie") == "canvas_session=scoped_cookie"
+      ) {
+        jsonResponse(req, 200, """{"id":2001,"name":"测试用户"}""")
+      } else {
+        jsonResponse(req, 401, """{"errors":[{"message":"unauthorized"}]}""")
+      }
+    }
+
+    val apiClient =
+      CanvasApiClient(
+        baseClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+        cookieProvider = { url ->
+          queriedUrls.add(url)
+          if (url.endsWith("/api/v1/users/self")) "canvas_session=scoped_cookie" else null
+        },
+      )
+
+    assertTrue(apiClient.hasValidCookieSession("https://canvas.example.edu"))
+    assertEquals(listOf("https://canvas.example.edu/api/v1/users/self"), queriedUrls)
+  }
+
   private fun jsonResponse(request: okhttp3.Request, code: Int, body: String): Response =
     Response.Builder()
       .request(request)

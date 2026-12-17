@@ -115,7 +115,7 @@ class CanvasViewModel(
     }
     viewModelScope.launch {
       if (initialCredSummary.hasCredentials ||
-        TongjiSsoAutoLoginRunner.hasSsoSessionCookie() ||
+        TongjiSsoAutoLoginRunner.hasAnyTongjiCookie(initialUrl) ||
         apiClient.hasValidCookieSession(initialUrl)
       ) {
         connectAndFetch()
@@ -130,6 +130,10 @@ class CanvasViewModel(
     if (state.dashboard == null || state.errorMessage != null || stale) {
       connectAndFetch()
     }
+  }
+
+  fun onForegroundResume() {
+    onTabSelected()
   }
 
   fun openCredentialDialog() {
@@ -565,7 +569,7 @@ class CanvasViewModel(
       return first
     }
     val creds = credentialStore.loadCredentials()
-    if (creds == null && !TongjiSsoAutoLoginRunner.hasSsoSessionCookie()) {
+    if (creds == null && !TongjiSsoAutoLoginRunner.hasAnyTongjiCookie(baseUrl)) {
       return first
     }
     val cleanBase = CanvasConfigStore.normalizeBaseUrl(baseUrl)

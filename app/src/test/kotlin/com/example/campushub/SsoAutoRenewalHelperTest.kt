@@ -30,5 +30,14 @@ class SsoAutoRenewalHelperTest {
     assertTrue(js.contains("window.innerWidth > 0 && window.innerHeight > 0"))
     assertTrue(js.contains("cur = cur.parentElement"))
     assertTrue(js.contains("=== 'input' && (el.type || '').toLowerCase() === 'hidden'"))
+
+    val probes = TongjiSsoAutoLoginRunner.SSO_COOKIE_PROBE_URLS
+    assertTrue(probes.any { it.contains("/idp/") })
+    assertTrue(probes.any { it.contains("/amserver/") })
+
+    val clickJs = TongjiSsoAutoLoginRunner.buildClickSsoLinkJs()
+    assertTrue(clickJs.contains("logout"))
+    assertTrue(clickJs.contains("iam.tongji.edu.cn"))
+    assertTrue(clickJs.contains("'/login'"))
   }
 }

@@ -17,6 +17,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,9 +25,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.campushub.data.academic.TongjiAcademicApiClient
 import com.example.campushub.data.auth.TongjiCredentialStore
+import com.example.campushub.data.auth.TongjiSsoAutoLoginRunner
 import com.example.campushub.data.canvas.CanvasApiClient
 import com.example.campushub.data.canvas.CanvasConfigStore
 import com.example.campushub.data.local.CalendarRepository
@@ -62,6 +67,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    TongjiSsoAutoLoginRunner.attachActivity(this)
     setContent {
       CampusHubTheme {
         CampusHubApp(
@@ -75,6 +81,16 @@ class MainActivity : ComponentActivity() {
         )
       }
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    TongjiSsoAutoLoginRunner.attachActivity(this)
+  }
+
+  override fun onDestroy() {
+    TongjiSsoAutoLoginRunner.detachActivity(this)
+    super.onDestroy()
   }
 }
 
@@ -113,6 +129,22 @@ private fun CampusHubApp(
       HubTab.ACADEMIC -> academicViewModel.onTabSelected()
       else -> Unit
     }
+  }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, currentTab) {
+    val observer =
+      LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_RESUME) {
+          when (currentTab) {
+            HubTab.CANVAS -> canvasViewModel.onForegroundResume()
+            HubTab.ACADEMIC -> academicViewModel.onForegroundResume()
+            else -> Unit
+          }
+        }
+      }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
   Scaffold(

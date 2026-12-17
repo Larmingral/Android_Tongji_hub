@@ -1,13 +1,18 @@
 package com.example.campushub.data.auth
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import java.lang.ref.WeakReference
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -41,6 +46,28 @@ object TongjiSsoAutoLoginRunner {
 
   private val refreshMutex = Mutex()
   private val json = Json { isLenient = true }
+  @Volatile private var foregroundActivityRef: WeakReference<Activity>? = null
+
+  internal val SSO_COOKIE_PROBE_URLS =
+    listOf(
+      "https://iam.tongji.edu.cn/",
+      "https://iam.tongji.edu.cn/idp/",
+      "https://iam.tongji.edu.cn/idp/authcenter/",
+      "https://iam.tongji.edu.cn/idp/profile/",
+      "https://ids.tongji.edu.cn/",
+      "https://ids.tongji.edu.cn/amserver/",
+      "https://ids.tongji.edu.cn/amserver/UI/Login",
+    )
+
+  fun attachActivity(activity: Activity) {
+    foregroundActivityRef = WeakReference(activity)
+  }
+
+  fun detachActivity(activity: Activity) {
+    if (foregroundActivityRef?.get() === activity) {
+      foregroundActivityRef = null
+    }
+  }
 
   fun isSsoHost(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
@@ -51,9 +78,19 @@ object TongjiSsoAutoLoginRunner {
   fun hasSsoSessionCookie(): Boolean =
     runCatching {
       val cm = CookieManager.getInstance()
-      !cm.getCookie("https://iam.tongji.edu.cn").isNullOrBlank() ||
-        !cm.getCookie("https://ids.tongji.edu.cn").isNullOrBlank()
+      SSO_COOKIE_PROBE_URLS.any { !cm.getCookie(it).isNullOrBlank() }
     }.getOrDefault(false)
+
+  fun hasAnyTongjiCookie(extraUrl: String? = null): Boolean =
+    hasSsoSessionCookie() ||
+      runCatching {
+        val cm = CookieManager.getInstance()
+        val extraHasCookie =
+          !extraUrl.isNullOrBlank() && !cm.getCookie(extraUrl).isNullOrBlank()
+        extraHasCookie ||
+          !cm.getCookie("https://canvas.tongji.edu.cn/").isNullOrBlank() ||
+          !cm.getCookie("https://1.tongji.edu.cn/").isNullOrBlank()
+      }.getOrDefault(false)
 
   fun buildAutofillJs(
     username: String,
@@ -192,7 +229,7 @@ object TongjiSsoAutoLoginRunner {
       })();
     """.trimIndent()
 
-  private fun buildClickSsoLinkJs(): String =
+  internal fun buildClickSsoLinkJs(): String =
     """
       (function() {
         if (window.__campusSsoLinkClicked) {
@@ -204,6 +241,7 @@ object TongjiSsoAutoLoginRunner {
         var match = candidates.find(function(el) {
           var href = (el.getAttribute && (el.getAttribute('href') || '') || el.href || '').toLowerCase();
           var text = (el.innerText || el.value || '').trim();
+          if (href.indexOf('logout') >= 0) return false;
           return href.indexOf('iam.tongji.edu.cn') >= 0 ||
             href.indexOf('ids.tongji.edu.cn') >= 0 ||
             href.indexOf('/saml') >= 0 ||
@@ -212,6 +250,12 @@ object TongjiSsoAutoLoginRunner {
             href.indexOf('/cas') >= 0 ||
             /统一身份认证|统一认证|同济/.test(text);
         });
+        if (!match) {
+          match = candidates.find(function(el) {
+            var href = (el.getAttribute && (el.getAttribute('href') || '') || el.href || '').toLowerCase();
+            return href.indexOf('/login') >= 0 && href.indexOf('logout') < 0;
+          });
+        }
         if (!match) {
           return 'NOT_FOUND';
         }
@@ -234,6 +278,7 @@ object TongjiSsoAutoLoginRunner {
       val appContext = context.applicationContext
       val deferred = CompletableDeferred<SsoRefreshResult>()
       var webView: WebView? = null
+      var hostContainer: FrameLayout? = null
       val visitedSso = AtomicBoolean(false)
       val runnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -242,26 +287,66 @@ object TongjiSsoAutoLoginRunner {
           val cm = CookieManager.getInstance()
           cm.setAcceptCookie(true)
 
+          val activeActivity =
+            foregroundActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+
           val wv =
-            WebView(appContext).apply {
+            WebView(activeActivity ?: appContext).apply {
               cm.setAcceptThirdPartyCookies(this, true)
               settings.javaScriptEnabled = true
               settings.domStorageEnabled = true
               settings.useWideViewPort = true
               settings.loadWithOverviewMode = true
               settings.javaScriptCanOpenWindowsAutomatically = false
+              settings.cacheMode = WebSettings.LOAD_NO_CACHE
               settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+              webChromeClient = WebChromeClient()
             }
-          wv.measure(
-            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
-          )
-          wv.layout(0, 0, 1080, 1920)
+
+          var attachedToWindow = false
+          val decor = activeActivity?.window?.decorView as? ViewGroup
+          if (decor != null) {
+            attachedToWindow =
+              runCatching {
+                val width = decor.width.takeIf { it > 0 } ?: 1080
+                val height = decor.height.takeIf { it > 0 } ?: 1920
+                val container =
+                  FrameLayout(activeActivity).apply {
+                    alpha = 0f
+                    translationX = -10_000f
+                    isClickable = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    addView(
+                      wv,
+                      FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                      ),
+                    )
+                  }
+                decor.addView(container, FrameLayout.LayoutParams(width, height))
+                hostContainer = container
+                true
+              }.getOrDefault(false)
+          }
+
+          if (!attachedToWindow) {
+            wv.measure(
+              View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+              View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+            )
+            wv.layout(0, 0, 1080, 1920)
+          }
           webView = wv
 
           var submittedOnce = false
+          var clickedNonLoginSso = false
           var verifyJob: Job? = null
           var autofillJob: Job? = null
+          var periodicVerifyJob: Job? = null
 
           wv.webViewClient =
             object : WebViewClient() {
@@ -303,6 +388,12 @@ object TongjiSsoAutoLoginRunner {
                           CookieManager.getInstance().flush()
                           deferred.complete(SsoRefreshResult.Success)
                           return@launch
+                        }
+                        if (attempt == 3 && !visitedSso.get() && !clickedNonLoginSso) {
+                          clickedNonLoginSso = true
+                          if (evaluateString(view, buildClickSsoLinkJs()) == "CLICKED") {
+                            return@launch
+                          }
                         }
                       }
                       if (submittedOnce && !deferred.isCompleted) {
@@ -385,6 +476,27 @@ object TongjiSsoAutoLoginRunner {
             }
 
           wv.loadUrl(entryUrl)
+          periodicVerifyJob =
+            runnerScope.launch {
+              delay(900L)
+              while (!deferred.isCompleted) {
+                val curUrl = wv.url.orEmpty()
+                val curHost = runCatching { URI(curUrl).host.orEmpty() }.getOrDefault("")
+                if (curHost.equals(expectedHost, ignoreCase = true) &&
+                  !isSsoHost(curUrl) &&
+                  !curUrl.lowercase().contains("/login")
+                ) {
+                  CookieManager.getInstance().flush()
+                  val authed = withContext(Dispatchers.IO) { verifyAuthenticated() }
+                  if (authed) {
+                    CookieManager.getInstance().flush()
+                    deferred.complete(SsoRefreshResult.Success)
+                    return@launch
+                  }
+                }
+                delay(900L)
+              }
+            }
         }
 
         withTimeoutOrNull(timeoutMs) { deferred.await() }
@@ -405,6 +517,8 @@ object TongjiSsoAutoLoginRunner {
       } finally {
         withContext(NonCancellable + Dispatchers.Main.immediate) {
           runnerScope.cancel()
+          (hostContainer?.parent as? ViewGroup)?.removeView(hostContainer)
+          hostContainer = null
           webView?.stopLoading()
           webView?.destroy()
           webView = null

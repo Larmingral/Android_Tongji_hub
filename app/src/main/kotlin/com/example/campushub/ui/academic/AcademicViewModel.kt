@@ -140,6 +140,10 @@ class AcademicViewModel(
     }
   }
 
+  fun onForegroundResume() {
+    onTabSelected()
+  }
+
   fun selectSection(section: AcademicSection) {
     _uiState.update { it.copy(activeSection = section) }
   }
@@ -589,7 +593,7 @@ class AcademicViewModel(
       return AutoRetryOutcome(first)
     }
     val creds = credentialStore.loadCredentials()
-    if (creds == null && !TongjiSsoAutoLoginRunner.hasSsoSessionCookie()) {
+    if (creds == null && !TongjiSsoAutoLoginRunner.hasAnyTongjiCookie(AcademicUiState.DEFAULT_URL)) {
       return AutoRetryOutcome(first)
     }
 
